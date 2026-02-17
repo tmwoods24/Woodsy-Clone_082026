@@ -11,7 +11,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import List, Optional, Dict
+from typing import List, Optional, Dict, Union, get_origin, get_args
 from datetime import date
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -814,27 +814,40 @@ def extract_full_memo(
         completed = sum(1 for v in sections.values() if v is not None)
         print(f"\n  [OK] Parallel extraction complete: {completed}/{len(section_configs)} sections succeeded")
 
+    # Helper to build placeholder defaults for a Pydantic model, handling nested models
+    def _build_defaults(model_class):
+        """Recursively build placeholder values for all fields of a Pydantic model."""
+        data = {}
+        for field_name, field_info in model_class.model_fields.items():
+            annotation = field_info.annotation
+            # Handle Optional[X] (Union[X, None])
+            origin = get_origin(annotation)
+            if origin is Union:
+                args = get_args(annotation)
+                if type(None) in args:
+                    data[field_name] = None
+                    continue
+                annotation = args[0]
+                origin = get_origin(annotation)
+
+            if annotation is str:
+                data[field_name] = "[Data unavailable]"
+            elif annotation is int or annotation is float:
+                data[field_name] = 0
+            elif annotation is bool:
+                data[field_name] = False
+            elif origin is list or annotation is list:
+                data[field_name] = []
+            elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
+                data[field_name] = _build_defaults(annotation)
+            else:
+                data[field_name] = None
+        return data
+
     # Helper to safely build section (handle None from failed extractions)
     def safe_section(schema_class, data):
         if data is None or data == {}:
-            # Create minimal valid object with placeholder values
-            # Get required fields from schema
-            schema = schema_class.model_json_schema()
-            required = schema.get("required", [])
-            data = {}
-            for field in required:
-                prop = schema.get("properties", {}).get(field, {})
-                field_type = prop.get("type", "string")
-                if field_type == "string":
-                    data[field] = "[Section extraction failed - data unavailable]"
-                elif field_type == "array":
-                    data[field] = []
-                elif field_type == "object":
-                    data[field] = {}
-                elif field_type == "number":
-                    data[field] = 0
-                elif field_type == "boolean":
-                    data[field] = False
+            data = _build_defaults(schema_class)
         try:
             return schema_class(**data)
         except Exception as e:
@@ -920,11 +933,14 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
     es_why_now = _strip_citations(es.why_now)
     es_traction = _strip_citations(es.traction_summary)
     ms = es.five_ms
-    ms_mgmt = _strip_citations(ms.management_team)
-    ms_market = _strip_citations(ms.market_size)
-    ms_model = _strip_citations(ms.model)
-    ms_momentum = _strip_citations(ms.momentum)
-    ms_moat = _strip_citations(ms.moat)
+    if isinstance(ms, FiveMsSummary):
+        ms_mgmt = _strip_citations(ms.management_team)
+        ms_market = _strip_citations(ms.market_size)
+        ms_model = _strip_citations(ms.model)
+        ms_momentum = _strip_citations(ms.momentum)
+        ms_moat = _strip_citations(ms.moat)
+    else:
+        ms_mgmt = ms_market = ms_model = ms_momentum = ms_moat = "[Data unavailable]"
 
     md = f"""# Investment Memo: {memo.company_name}
 
@@ -1430,13 +1446,19 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         cell.paragraphs[0].runs[0].bold = True
 
     five_ms = memo.executive_summary.five_ms
-    ms_data = [
-        ('Management', _strip_citations(five_ms.management_team)),
-        ('Market', _strip_citations(five_ms.market_size)),
-        ('Model', _strip_citations(five_ms.model)),
-        ('Momentum', _strip_citations(five_ms.momentum)),
-        ('Moat', _strip_citations(five_ms.moat)),
-    ]
+    if isinstance(five_ms, FiveMsSummary):
+        ms_data = [
+            ('Management', _strip_citations(five_ms.management_team)),
+            ('Market', _strip_citations(five_ms.market_size)),
+            ('Model', _strip_citations(five_ms.model)),
+            ('Momentum', _strip_citations(five_ms.momentum)),
+            ('Moat', _strip_citations(five_ms.moat)),
+        ]
+    else:
+        ms_data = [
+            ('Management', 'N/A'), ('Market', 'N/A'), ('Model', 'N/A'),
+            ('Momentum', 'N/A'), ('Moat', 'N/A'),
+        ]
     for i, (m_name, m_value) in enumerate(ms_data, start=1):
         table.rows[i].cells[0].text = m_name
         table.rows[i].cells[1].text = str(m_value) if m_value else 'N/A'
