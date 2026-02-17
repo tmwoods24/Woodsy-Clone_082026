@@ -23,6 +23,7 @@ app.add_middleware(
         "http://localhost:5173",
         "https://web-production-6ed0f.up.railway.app",
         "https://id-preview--fd70892c-d992-442f-9744-d8b90e67828a.lovable.app",
+        "https://fd70892c-d992-442f-9744-d8b90e67828a.lovableproject.com",
     ],
     allow_credentials=True,
     allow_methods=["*"],
