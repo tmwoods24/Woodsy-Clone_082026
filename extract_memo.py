@@ -617,7 +617,9 @@ def apply_synthesis(memo: InvestmentMemo, synthesis: SynthesisOutput, verbose: b
 
     # Append additional founder questions to the Risks section
     if synthesis.additional_questions_for_founders:
-        existing = set(memo.risks_open_questions.questions_for_founders or [])
+        if memo.risks_open_questions.questions_for_founders is None:
+            memo.risks_open_questions.questions_for_founders = []
+        existing = set(memo.risks_open_questions.questions_for_founders)
         for q in synthesis.additional_questions_for_founders:
             if q not in existing:
                 memo.risks_open_questions.questions_for_founders.append(q)
@@ -851,14 +853,20 @@ def extract_full_memo(
 
     # Helper to safely build section (handle None from failed extractions)
     def safe_section(schema_class, data):
-        if data is None or data == {}:
-            data = _build_defaults(schema_class)
+        # Always start with valid defaults, then overlay actual data on top.
+        # This ensures missing/invalid fields in partial LLM responses get filled in.
+        defaults = _build_defaults(schema_class)
+        if data and isinstance(data, dict):
+            defaults.update(data)
         try:
-            return schema_class(**data)
+            return schema_class(**defaults)
         except Exception as e:
-            print(f"    Warning: Could not create {schema_class.__name__}: {e}")
-            # Last resort - try to create with model_construct (skips validation)
-            return schema_class.model_construct(**data)
+            print(f"    Warning: Could not create {schema_class.__name__} with validation: {e}")
+            # Try again with just the defaults (LLM data may have bad values)
+            try:
+                return schema_class(**_build_defaults(schema_class))
+            except Exception:
+                return schema_class.model_construct(**_build_defaults(schema_class))
 
     # Build the full memo
     memo = InvestmentMemo(
@@ -988,7 +996,21 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 
     # Inline citations are embedded in the text fields — no separate sources block needed
 
-    md += f"""
+    # Helper to safely format a list join
+    def _safe_join(items, sep=', '):
+        if not items:
+            return 'N/A'
+        return sep.join(str(i) for i in items)
+
+    # Helper to safely get enum value
+    def _safe_enum(val):
+        if val is None:
+            return 'N/A'
+        return val.value if hasattr(val, 'value') else str(val)
+
+    # --- Section 2: Management Team ---
+    try:
+        md += f"""
 ---
 
 ## 2. Management Team
@@ -1005,22 +1027,25 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 
 ### Founders
 """
+        for founder in memo.management_team.founders:
+            md += f"- **{founder.name}** ({founder.title}): {founder.background}\n"
 
-    for founder in memo.management_team.founders:
-        md += f"- **{founder.name}** ({founder.title}): {founder.background}\n"
+        if memo.management_team.team_gaps:
+            md += f"\n**Team Gaps:** {_safe_join(memo.management_team.team_gaps)}\n"
 
-    if memo.management_team.team_gaps:
-        md += f"\n**Team Gaps:** {', '.join(memo.management_team.team_gaps)}\n"
+        md += f"\n**Summary:** {memo.management_team.summary}\n"
 
-    md += f"\n**Summary:** {memo.management_team.summary}\n"
+        if memo.management_team.discrepancies:
+            md += "\n#### Source Discrepancies\n"
+            for d in memo.management_team.discrepancies:
+                md += f"- {d}\n"
+    except Exception as e:
+        md += f"\n---\n\n## 2. Management Team\n\n*[Section formatting failed: {e}]*\n"
 
-    if memo.management_team.discrepancies:
-        md += "\n#### Source Discrepancies\n"
-        for d in memo.management_team.discrepancies:
-            md += f"- {d}\n"
-
-
-    md += f"""
+    # --- Section 3: Market Opportunity ---
+    try:
+        sizing = memo.market_opportunity.market_sizing
+        md += f"""
 ---
 
 ## 3. Market Opportunity
@@ -1034,24 +1059,26 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 ### Market Sizing
 | Metric | Value |
 |--------|-------|
-| TAM | {memo.market_opportunity.market_sizing.tam or 'N/A'} |
-| SAM | {memo.market_opportunity.market_sizing.sam or 'N/A'} |
-| SOM | {memo.market_opportunity.market_sizing.som or 'N/A'} |
+| TAM | {sizing.tam if hasattr(sizing, 'tam') else 'N/A'} |
+| SAM | {sizing.sam if hasattr(sizing, 'sam') else 'N/A'} |
+| SOM | {sizing.som if hasattr(sizing, 'som') else 'N/A'} |
 
-**Methodology:** {memo.market_opportunity.market_sizing.sizing_methodology or 'N/A'}
+**Methodology:** {sizing.sizing_methodology if hasattr(sizing, 'sizing_methodology') else 'N/A'}
 
-**Realism Check:** {memo.market_opportunity.market_sizing.realism_check or 'N/A'}
+**Realism Check:** {sizing.realism_check if hasattr(sizing, 'realism_check') else 'N/A'}
 
 **Summary:** {memo.market_opportunity.summary}
 """
+        if memo.market_opportunity.discrepancies:
+            md += "\n#### Source Discrepancies\n"
+            for d in memo.market_opportunity.discrepancies:
+                md += f"- {d}\n"
+    except Exception as e:
+        md += f"\n---\n\n## 3. Market Opportunity\n\n*[Section formatting failed: {e}]*\n"
 
-    if memo.market_opportunity.discrepancies:
-        md += "\n#### Source Discrepancies\n"
-        for d in memo.market_opportunity.discrepancies:
-            md += f"- {d}\n"
-
-
-    md += f"""
+    # --- Section 4: Business Model ---
+    try:
+        md += f"""
 ---
 
 ## 4. Business Model
@@ -1060,7 +1087,7 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 
 **Who Pays:** {memo.business_model.who_pays}
 
-**Revenue Type:** {memo.business_model.revenue_type.value if memo.business_model.revenue_type else 'N/A'}
+**Revenue Type:** {_safe_enum(memo.business_model.revenue_type)}
 
 **Recurring vs One-time:** {memo.business_model.recurring_vs_onetime}
 
@@ -1068,14 +1095,16 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 
 **Summary:** {memo.business_model.summary}
 """
+        if memo.business_model.discrepancies:
+            md += "\n#### Source Discrepancies\n"
+            for d in memo.business_model.discrepancies:
+                md += f"- {d}\n"
+    except Exception as e:
+        md += f"\n---\n\n## 4. Business Model\n\n*[Section formatting failed: {e}]*\n"
 
-    if memo.business_model.discrepancies:
-        md += "\n#### Source Discrepancies\n"
-        for d in memo.business_model.discrepancies:
-            md += f"- {d}\n"
-
-
-    md += f"""
+    # --- Section 4a: Product & Technology ---
+    try:
+        md += f"""
 ---
 
 ## 4a. Product & Technology
@@ -1084,7 +1113,7 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 
 **Technical Breakthrough:** {memo.product_technology.technical_breakthrough}
 
-**Maturity Level:** {memo.product_technology.maturity_level.value if memo.product_technology.maturity_level else 'N/A'}
+**Maturity Level:** {_safe_enum(memo.product_technology.maturity_level)}
 
 **Proof It Works:** {memo.product_technology.proof_it_works}
 
@@ -1094,14 +1123,16 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 
 **Summary:** {memo.product_technology.summary}
 """
+        if memo.product_technology.discrepancies:
+            md += "\n#### Source Discrepancies\n"
+            for d in memo.product_technology.discrepancies:
+                md += f"- {d}\n"
+    except Exception as e:
+        md += f"\n---\n\n## 4a. Product & Technology\n\n*[Section formatting failed: {e}]*\n"
 
-    if memo.product_technology.discrepancies:
-        md += "\n#### Source Discrepancies\n"
-        for d in memo.product_technology.discrepancies:
-            md += f"- {d}\n"
-
-
-    md += f"""
+    # --- Section 4b: Go-To-Market Strategy ---
+    try:
+        md += f"""
 ---
 
 ## 4b. Go-To-Market Strategy
@@ -1116,14 +1147,16 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 
 **Summary:** {memo.gtm_strategy.summary}
 """
+        if memo.gtm_strategy.discrepancies:
+            md += "\n#### Source Discrepancies\n"
+            for d in memo.gtm_strategy.discrepancies:
+                md += f"- {d}\n"
+    except Exception as e:
+        md += f"\n---\n\n## 4b. Go-To-Market Strategy\n\n*[Section formatting failed: {e}]*\n"
 
-    if memo.gtm_strategy.discrepancies:
-        md += "\n#### Source Discrepancies\n"
-        for d in memo.gtm_strategy.discrepancies:
-            md += f"- {d}\n"
-
-
-    md += f"""
+    # --- Section 5: Traction & Momentum ---
+    try:
+        md += f"""
 ---
 
 ## 5. Traction & Momentum
@@ -1134,20 +1167,22 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 
 **Third-Party Validation:** {memo.traction_momentum.third_party_validation or 'N/A'}
 
-**Awards & Grants:** {', '.join(memo.traction_momentum.awards_grants) if memo.traction_momentum.awards_grants else 'N/A'}
+**Awards & Grants:** {_safe_join(memo.traction_momentum.awards_grants)}
 
-**Fundraising History:** {', '.join(memo.traction_momentum.fundraising_history) if memo.traction_momentum.fundraising_history else 'N/A'}
+**Fundraising History:** {_safe_join(memo.traction_momentum.fundraising_history)}
 
 **Summary:** {memo.traction_momentum.summary}
 """
+        if memo.traction_momentum.discrepancies:
+            md += "\n#### Source Discrepancies\n"
+            for d in memo.traction_momentum.discrepancies:
+                md += f"- {d}\n"
+    except Exception as e:
+        md += f"\n---\n\n## 5. Traction & Momentum\n\n*[Section formatting failed: {e}]*\n"
 
-    if memo.traction_momentum.discrepancies:
-        md += "\n#### Source Discrepancies\n"
-        for d in memo.traction_momentum.discrepancies:
-            md += f"- {d}\n"
-
-
-    md += f"""
+    # --- Section 5a: Competitive Landscape ---
+    try:
+        md += f"""
 ---
 
 ## 5a. Competitive Landscape
@@ -1160,14 +1195,16 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 
 **Summary:** {memo.competitive_landscape.summary}
 """
+        if memo.competitive_landscape.discrepancies:
+            md += "\n#### Source Discrepancies\n"
+            for d in memo.competitive_landscape.discrepancies:
+                md += f"- {d}\n"
+    except Exception as e:
+        md += f"\n---\n\n## 5a. Competitive Landscape\n\n*[Section formatting failed: {e}]*\n"
 
-    if memo.competitive_landscape.discrepancies:
-        md += "\n#### Source Discrepancies\n"
-        for d in memo.competitive_landscape.discrepancies:
-            md += f"- {d}\n"
-
-
-    md += f"""
+    # --- Section 6: Moat & Defensibility ---
+    try:
+        md += f"""
 ---
 
 ## 6. Moat & Defensibility
@@ -1182,37 +1219,39 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 
 **Summary:** {memo.moat_defensibility.summary}
 """
+        if memo.moat_defensibility.discrepancies:
+            md += "\n#### Source Discrepancies\n"
+            for d in memo.moat_defensibility.discrepancies:
+                md += f"- {d}\n"
+    except Exception as e:
+        md += f"\n---\n\n## 6. Moat & Defensibility\n\n*[Section formatting failed: {e}]*\n"
 
-    if memo.moat_defensibility.discrepancies:
-        md += "\n#### Source Discrepancies\n"
-        for d in memo.moat_defensibility.discrepancies:
-            md += f"- {d}\n"
-
-
-    md += f"""
+    # --- Section 7: Risks & Open Questions ---
+    try:
+        md += f"""
 ---
 
 ## 7. Risks & Open Questions
 
 **What Could Kill This:** {memo.risks_open_questions.what_could_kill}
 
-**Unproven Assumptions:** {', '.join(memo.risks_open_questions.unproven_assumptions) if memo.risks_open_questions.unproven_assumptions else 'N/A'}
+**Unproven Assumptions:** {_safe_join(memo.risks_open_questions.unproven_assumptions)}
 
-**Execution Bottlenecks:** {', '.join(memo.risks_open_questions.execution_bottlenecks) if memo.risks_open_questions.execution_bottlenecks else 'N/A'}
+**Execution Bottlenecks:** {_safe_join(memo.risks_open_questions.execution_bottlenecks)}
 
 ### Questions for Founders
 """
+        if memo.risks_open_questions.questions_for_founders:
+            for q in memo.risks_open_questions.questions_for_founders:
+                md += f"- {q}\n"
 
-    if memo.risks_open_questions.questions_for_founders:
-        for q in memo.risks_open_questions.questions_for_founders:
-            md += f"- {q}\n"
-
-    md += f"""
+        md += f"""
 **Summary:** {memo.risks_open_questions.summary}
 """
+    except Exception as e:
+        md += f"\n---\n\n## 7. Risks & Open Questions\n\n*[Section formatting failed: {e}]*\n"
 
-
-    # Appendix
+    # --- Appendix ---
     md += f"""
 ---
 
@@ -1221,18 +1260,23 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 """
 
     # I. Cross-Section Analysis
-    if memo.cross_section_issues:
-        md += f"""## I. Cross-Section Analysis
+    try:
+        if memo.cross_section_issues:
+            md += f"""## I. Cross-Section Analysis
 
 *Identified by synthesis agent after comparing all specialist sections side-by-side.*
 
 """
-        for issue in memo.cross_section_issues:
-            type_label = {"contradiction": "CONTRADICTION", "gap": "GAP", "tension": "TENSION"}.get(issue.issue_type, issue.issue_type.upper())
-            sections = " / ".join(issue.sections_involved)
-            md += f"- **[{type_label}]** ({sections}): {issue.description}\n"
-            if issue.recommendation:
-                md += f"  - *Recommendation:* {issue.recommendation}\n"
+            for issue in memo.cross_section_issues:
+                issue_type = issue.issue_type if hasattr(issue, 'issue_type') else 'unknown'
+                type_label = {"contradiction": "CONTRADICTION", "gap": "GAP", "tension": "TENSION"}.get(issue_type, str(issue_type).upper())
+                sections_list = issue.sections_involved if hasattr(issue, 'sections_involved') else []
+                sections = " / ".join(str(s) for s in sections_list)
+                md += f"- **[{type_label}]** ({sections}): {issue.description}\n"
+                if hasattr(issue, 'recommendation') and issue.recommendation:
+                    md += f"  - *Recommendation:* {issue.recommendation}\n"
+    except Exception as e:
+        md += f"\n## I. Cross-Section Analysis\n\n*[Formatting failed: {e}]*\n"
 
     # II. Coherence Assessment
     if memo.synthesis_notes:
@@ -1470,152 +1514,167 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
 
     # Inline citations are embedded in the text fields — no separate sources block needed
 
+    # Helper to safely get enum value
+    def _safe_enum_docx(val):
+        if val is None:
+            return 'N/A'
+        return val.value if hasattr(val, 'value') else str(val)
+
+    # Helper to safely join list items
+    def _safe_join_docx(items, sep=', '):
+        if not items:
+            return 'N/A'
+        return sep.join(str(i) for i in items)
+
+    def _section_failed(title, error):
+        doc.add_heading(title, level=1)
+        doc.add_paragraph(f'[Section formatting failed: {error}]')
+
     # === SECTION 2: MANAGEMENT TEAM ===
-    doc.add_heading('2. Management Team', level=1)
-
-    add_labeled_para('Domain Credibility', memo.management_team.domain_credibility)
-    add_labeled_para('Startup Experience', memo.management_team.startup_experience)
-    add_labeled_para('Skill Balance', memo.management_team.skill_balance)
-    add_labeled_para('Coachability', memo.management_team.coachability)
-    add_labeled_para('Commitment Level', memo.management_team.commitment_level)
-
-    doc.add_heading('Founders', level=2)
-    for founder in memo.management_team.founders:
-        p = doc.add_paragraph(style='List Bullet')
-        p.add_run(f'{founder.name}').bold = True
-        p.add_run(f' ({founder.title}): {founder.background}')
-
-    if memo.management_team.team_gaps:
-        add_labeled_para('Team Gaps', ', '.join(memo.management_team.team_gaps))
-
-    add_labeled_para('Summary', memo.management_team.summary)
-    add_discrepancies(memo.management_team.discrepancies)
+    try:
+        doc.add_heading('2. Management Team', level=1)
+        add_labeled_para('Domain Credibility', memo.management_team.domain_credibility)
+        add_labeled_para('Startup Experience', memo.management_team.startup_experience)
+        add_labeled_para('Skill Balance', memo.management_team.skill_balance)
+        add_labeled_para('Coachability', memo.management_team.coachability)
+        add_labeled_para('Commitment Level', memo.management_team.commitment_level)
+        doc.add_heading('Founders', level=2)
+        for founder in memo.management_team.founders:
+            p = doc.add_paragraph(style='List Bullet')
+            p.add_run(f'{founder.name}').bold = True
+            p.add_run(f' ({founder.title}): {founder.background}')
+        if memo.management_team.team_gaps:
+            add_labeled_para('Team Gaps', _safe_join_docx(memo.management_team.team_gaps))
+        add_labeled_para('Summary', memo.management_team.summary)
+        add_discrepancies(memo.management_team.discrepancies)
+    except Exception as e:
+        _section_failed('2. Management Team', e)
 
     # === SECTION 3: MARKET OPPORTUNITY ===
-    doc.add_heading('3. Market Opportunity', level=1)
-
-    add_labeled_para('Customer Pain', memo.market_opportunity.customer_pain)
-    add_labeled_para('Ideal Customer Profile', memo.market_opportunity.ideal_customer_profile)
-    add_labeled_para('Wedge Market', memo.market_opportunity.wedge_market)
-
-    # Market Sizing Table
-    doc.add_heading('Market Sizing', level=2)
-    mkt_table = doc.add_table(rows=4, cols=2)
-    mkt_table.style = 'Table Grid'
-
-    mkt_hdr = mkt_table.rows[0].cells
-    mkt_hdr[0].text = 'Metric'
-    mkt_hdr[1].text = 'Value'
-    for cell in mkt_hdr:
-        cell.paragraphs[0].runs[0].bold = True
-
-    # Set first column to 1 inch wide
-    for row in mkt_table.rows:
-        row.cells[0].width = Inches(1)
-
-    sizing = memo.market_opportunity.market_sizing
-    mkt_data = [
-        ('TAM', sizing.tam),
-        ('SAM', sizing.sam),
-        ('SOM', sizing.som),
-    ]
-    for i, (metric, value) in enumerate(mkt_data, start=1):
-        mkt_table.rows[i].cells[0].text = metric
-        mkt_table.rows[i].cells[1].text = str(value) if value else 'N/A'
-
-    # Add a blank line between the table and the Methodology paragraph
-    doc.add_paragraph()
-    add_labeled_para('Methodology', sizing.sizing_methodology)
-    add_labeled_para('Realism Check', sizing.realism_check)
-    add_labeled_para('Summary', memo.market_opportunity.summary)
-    add_discrepancies(memo.market_opportunity.discrepancies)
+    try:
+        doc.add_heading('3. Market Opportunity', level=1)
+        add_labeled_para('Customer Pain', memo.market_opportunity.customer_pain)
+        add_labeled_para('Ideal Customer Profile', memo.market_opportunity.ideal_customer_profile)
+        add_labeled_para('Wedge Market', memo.market_opportunity.wedge_market)
+        doc.add_heading('Market Sizing', level=2)
+        mkt_table = doc.add_table(rows=4, cols=2)
+        mkt_table.style = 'Table Grid'
+        mkt_hdr = mkt_table.rows[0].cells
+        mkt_hdr[0].text = 'Metric'
+        mkt_hdr[1].text = 'Value'
+        for cell in mkt_hdr:
+            cell.paragraphs[0].runs[0].bold = True
+        for row in mkt_table.rows:
+            row.cells[0].width = Inches(1)
+        sizing = memo.market_opportunity.market_sizing
+        mkt_data = [
+            ('TAM', sizing.tam if hasattr(sizing, 'tam') else None),
+            ('SAM', sizing.sam if hasattr(sizing, 'sam') else None),
+            ('SOM', sizing.som if hasattr(sizing, 'som') else None),
+        ]
+        for i, (metric, value) in enumerate(mkt_data, start=1):
+            mkt_table.rows[i].cells[0].text = metric
+            mkt_table.rows[i].cells[1].text = str(value) if value else 'N/A'
+        doc.add_paragraph()
+        add_labeled_para('Methodology', sizing.sizing_methodology if hasattr(sizing, 'sizing_methodology') else None)
+        add_labeled_para('Realism Check', sizing.realism_check if hasattr(sizing, 'realism_check') else None)
+        add_labeled_para('Summary', memo.market_opportunity.summary)
+        add_discrepancies(memo.market_opportunity.discrepancies)
+    except Exception as e:
+        _section_failed('3. Market Opportunity', e)
 
     # === SECTION 4: BUSINESS MODEL ===
-    doc.add_heading('4. Business Model', level=1)
-
-    add_labeled_para('How They Make Money', memo.business_model.how_make_money)
-    add_labeled_para('Who Pays', memo.business_model.who_pays)
-    add_labeled_para('Revenue Type', memo.business_model.revenue_type.value if memo.business_model.revenue_type else 'N/A')
-    add_labeled_para('Recurring vs One-time', memo.business_model.recurring_vs_onetime)
-    add_labeled_para('Gross Margin Profile', memo.business_model.gross_margin_profile)
-    add_labeled_para('Summary', memo.business_model.summary)
-    add_discrepancies(memo.business_model.discrepancies)
+    try:
+        doc.add_heading('4. Business Model', level=1)
+        add_labeled_para('How They Make Money', memo.business_model.how_make_money)
+        add_labeled_para('Who Pays', memo.business_model.who_pays)
+        add_labeled_para('Revenue Type', _safe_enum_docx(memo.business_model.revenue_type))
+        add_labeled_para('Recurring vs One-time', memo.business_model.recurring_vs_onetime)
+        add_labeled_para('Gross Margin Profile', memo.business_model.gross_margin_profile)
+        add_labeled_para('Summary', memo.business_model.summary)
+        add_discrepancies(memo.business_model.discrepancies)
+    except Exception as e:
+        _section_failed('4. Business Model', e)
 
     # === SECTION 4a: PRODUCT & TECHNOLOGY ===
-    doc.add_heading('4a. Product & Technology', level=1)
-
-    add_labeled_para('Product Description', memo.product_technology.product_description)
-    add_labeled_para('Technical Breakthrough', memo.product_technology.technical_breakthrough)
-    maturity = memo.product_technology.maturity_level.value if memo.product_technology.maturity_level else 'N/A'
-    add_labeled_para('Maturity Level', maturity)
-    add_labeled_para('Proof It Works', memo.product_technology.proof_it_works)
-    add_labeled_para('Problem Relevance', memo.product_technology.problem_relevance)
-    add_labeled_para('Manufacturability', memo.product_technology.manufacturability)
-    add_labeled_para('Summary', memo.product_technology.summary)
-    add_discrepancies(memo.product_technology.discrepancies)
+    try:
+        doc.add_heading('4a. Product & Technology', level=1)
+        add_labeled_para('Product Description', memo.product_technology.product_description)
+        add_labeled_para('Technical Breakthrough', memo.product_technology.technical_breakthrough)
+        add_labeled_para('Maturity Level', _safe_enum_docx(memo.product_technology.maturity_level))
+        add_labeled_para('Proof It Works', memo.product_technology.proof_it_works)
+        add_labeled_para('Problem Relevance', memo.product_technology.problem_relevance)
+        add_labeled_para('Manufacturability', memo.product_technology.manufacturability)
+        add_labeled_para('Summary', memo.product_technology.summary)
+        add_discrepancies(memo.product_technology.discrepancies)
+    except Exception as e:
+        _section_failed('4a. Product & Technology', e)
 
     # === SECTION 4b: GO-TO-MARKET ===
-    doc.add_heading('4b. Go-To-Market Strategy', level=1)
-
-    add_labeled_para('First Buyer', memo.gtm_strategy.first_buyer)
-    add_labeled_para('How to Get in Door', memo.gtm_strategy.how_get_in_door)
-    add_labeled_para('Channel Strategy', memo.gtm_strategy.channel_strategy)
-    add_labeled_para('Sales Cycle Length', memo.gtm_strategy.sales_cycle_length)
-    add_labeled_para('Summary', memo.gtm_strategy.summary)
-    add_discrepancies(memo.gtm_strategy.discrepancies)
+    try:
+        doc.add_heading('4b. Go-To-Market Strategy', level=1)
+        add_labeled_para('First Buyer', memo.gtm_strategy.first_buyer)
+        add_labeled_para('How to Get in Door', memo.gtm_strategy.how_get_in_door)
+        add_labeled_para('Channel Strategy', memo.gtm_strategy.channel_strategy)
+        add_labeled_para('Sales Cycle Length', memo.gtm_strategy.sales_cycle_length)
+        add_labeled_para('Summary', memo.gtm_strategy.summary)
+        add_discrepancies(memo.gtm_strategy.discrepancies)
+    except Exception as e:
+        _section_failed('4b. Go-To-Market Strategy', e)
 
     # === SECTION 5: TRACTION & MOMENTUM ===
-    doc.add_heading('5. Traction & Momentum', level=1)
-
-    add_labeled_para('Accomplishments', memo.traction_momentum.accomplishments)
-    add_labeled_para('Customers/Pilots/Revenue', memo.traction_momentum.customers_pilots_revenue or 'None yet')
-    add_labeled_para('Third-Party Validation', memo.traction_momentum.third_party_validation)
-
-    if memo.traction_momentum.awards_grants:
-        add_labeled_para('Awards & Grants', ', '.join(memo.traction_momentum.awards_grants))
-
-    if memo.traction_momentum.fundraising_history:
-        add_labeled_para('Fundraising History', ', '.join(memo.traction_momentum.fundraising_history))
-
-    add_labeled_para('Summary', memo.traction_momentum.summary)
-    add_discrepancies(memo.traction_momentum.discrepancies)
+    try:
+        doc.add_heading('5. Traction & Momentum', level=1)
+        add_labeled_para('Accomplishments', memo.traction_momentum.accomplishments)
+        add_labeled_para('Customers/Pilots/Revenue', memo.traction_momentum.customers_pilots_revenue or 'None yet')
+        add_labeled_para('Third-Party Validation', memo.traction_momentum.third_party_validation)
+        if memo.traction_momentum.awards_grants:
+            add_labeled_para('Awards & Grants', _safe_join_docx(memo.traction_momentum.awards_grants))
+        if memo.traction_momentum.fundraising_history:
+            add_labeled_para('Fundraising History', _safe_join_docx(memo.traction_momentum.fundraising_history))
+        add_labeled_para('Summary', memo.traction_momentum.summary)
+        add_discrepancies(memo.traction_momentum.discrepancies)
+    except Exception as e:
+        _section_failed('5. Traction & Momentum', e)
 
     # === SECTION 5a: COMPETITIVE LANDSCAPE ===
-    doc.add_heading('5a. Competitive Landscape', level=1)
-
-    add_labeled_para('How Customers Solve Today', memo.competitive_landscape.how_customers_solve_today)
-    add_labeled_para('Why Meaningfully Better', memo.competitive_landscape.why_meaningfully_better)
-    add_labeled_para('Differentiation Type', memo.competitive_landscape.differentiation_type)
-    add_labeled_para('Summary', memo.competitive_landscape.summary)
-    add_discrepancies(memo.competitive_landscape.discrepancies)
+    try:
+        doc.add_heading('5a. Competitive Landscape', level=1)
+        add_labeled_para('How Customers Solve Today', memo.competitive_landscape.how_customers_solve_today)
+        add_labeled_para('Why Meaningfully Better', memo.competitive_landscape.why_meaningfully_better)
+        add_labeled_para('Differentiation Type', memo.competitive_landscape.differentiation_type)
+        add_labeled_para('Summary', memo.competitive_landscape.summary)
+        add_discrepancies(memo.competitive_landscape.discrepancies)
+    except Exception as e:
+        _section_failed('5a. Competitive Landscape', e)
 
     # === SECTION 6: MOAT & DEFENSIBILITY ===
-    doc.add_heading('6. Moat & Defensibility', level=1)
-
-    add_labeled_para('What Prevents Copying', memo.moat_defensibility.copy_prevention)
-    add_labeled_para('IP vs Head Start', memo.moat_defensibility.ip_vs_headstart)
-    add_labeled_para('Switching Costs', memo.moat_defensibility.switching_costs)
-    add_labeled_para('Moat Strength Trajectory', memo.moat_defensibility.moat_strength_trajectory)
-    add_labeled_para('Summary', memo.moat_defensibility.summary)
-    add_discrepancies(memo.moat_defensibility.discrepancies)
+    try:
+        doc.add_heading('6. Moat & Defensibility', level=1)
+        add_labeled_para('What Prevents Copying', memo.moat_defensibility.copy_prevention)
+        add_labeled_para('IP vs Head Start', memo.moat_defensibility.ip_vs_headstart)
+        add_labeled_para('Switching Costs', memo.moat_defensibility.switching_costs)
+        add_labeled_para('Moat Strength Trajectory', memo.moat_defensibility.moat_strength_trajectory)
+        add_labeled_para('Summary', memo.moat_defensibility.summary)
+        add_discrepancies(memo.moat_defensibility.discrepancies)
+    except Exception as e:
+        _section_failed('6. Moat & Defensibility', e)
 
     # === SECTION 7: RISKS & OPEN QUESTIONS ===
-    doc.add_heading('7. Risks & Open Questions', level=1)
-
-    add_labeled_para('What Could Kill This', memo.risks_open_questions.what_could_kill)
-
-    if memo.risks_open_questions.unproven_assumptions:
-        add_labeled_para('Unproven Assumptions', ', '.join(memo.risks_open_questions.unproven_assumptions))
-
-    if memo.risks_open_questions.execution_bottlenecks:
-        add_labeled_para('Execution Bottlenecks', ', '.join(memo.risks_open_questions.execution_bottlenecks))
-
-    if memo.risks_open_questions.questions_for_founders:
-        doc.add_heading('Questions for Founders', level=2)
-        for q in memo.risks_open_questions.questions_for_founders:
-            doc.add_paragraph(q, style='List Bullet')
-
-    add_labeled_para('Summary', memo.risks_open_questions.summary)
+    try:
+        doc.add_heading('7. Risks & Open Questions', level=1)
+        add_labeled_para('What Could Kill This', memo.risks_open_questions.what_could_kill)
+        if memo.risks_open_questions.unproven_assumptions:
+            add_labeled_para('Unproven Assumptions', _safe_join_docx(memo.risks_open_questions.unproven_assumptions))
+        if memo.risks_open_questions.execution_bottlenecks:
+            add_labeled_para('Execution Bottlenecks', _safe_join_docx(memo.risks_open_questions.execution_bottlenecks))
+        if memo.risks_open_questions.questions_for_founders:
+            doc.add_heading('Questions for Founders', level=2)
+            for q in memo.risks_open_questions.questions_for_founders:
+                doc.add_paragraph(str(q), style='List Bullet')
+        add_labeled_para('Summary', memo.risks_open_questions.summary)
+    except Exception as e:
+        _section_failed('7. Risks & Open Questions', e)
 
     # === APPENDIX ===
     doc.add_page_break()
@@ -1626,31 +1685,36 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
     run.bold = True
 
     # --- I. Cross-Section Analysis ---
-    if memo.cross_section_issues:
-        doc.add_heading('I. Cross-Section Analysis', level=1)
-        p = doc.add_paragraph()
-        run = p.add_run('Identified by synthesis agent after comparing all specialist sections side-by-side.')
-        run.italic = True
+    try:
+        if memo.cross_section_issues:
+            doc.add_heading('I. Cross-Section Analysis', level=1)
+            p = doc.add_paragraph()
+            run = p.add_run('Identified by synthesis agent after comparing all specialist sections side-by-side.')
+            run.italic = True
 
-        for issue in memo.cross_section_issues:
-            type_label = {"contradiction": "CONTRADICTION", "gap": "GAP", "tension": "TENSION"}.get(issue.issue_type, issue.issue_type.upper())
-            sections = " / ".join(issue.sections_involved)
+            for issue in memo.cross_section_issues:
+                issue_type = issue.issue_type if hasattr(issue, 'issue_type') else 'unknown'
+                type_label = {"contradiction": "CONTRADICTION", "gap": "GAP", "tension": "TENSION"}.get(issue_type, str(issue_type).upper())
+                sections_list = issue.sections_involved if hasattr(issue, 'sections_involved') else []
+                sections_str = " / ".join(str(s) for s in sections_list)
 
-            p = doc.add_paragraph(style='List Bullet')
-            p.add_run(f'[{type_label}] ').bold = True
-            p.add_run(f'({sections}): {issue.description}')
+                p = doc.add_paragraph(style='List Bullet')
+                p.add_run(f'[{type_label}] ').bold = True
+                p.add_run(f'({sections_str}): {issue.description}')
 
-            if issue.recommendation:
-                rec_p = doc.add_paragraph()
-                rec_p.paragraph_format.left_indent = Inches(0.5)
-                run = rec_p.add_run(f'Recommendation: {issue.recommendation}')
-                run.italic = True
+                if hasattr(issue, 'recommendation') and issue.recommendation:
+                    rec_p = doc.add_paragraph()
+                    rec_p.paragraph_format.left_indent = Inches(0.5)
+                    run = rec_p.add_run(f'Recommendation: {issue.recommendation}')
+                    run.italic = True
+    except Exception as e:
+        _section_failed('I. Cross-Section Analysis', e)
 
     # --- II. Coherence Assessment ---
     if memo.synthesis_notes:
         doc.add_page_break()
         doc.add_heading('II. Coherence Assessment', level=1)
-        doc.add_paragraph(memo.synthesis_notes)
+        doc.add_paragraph(str(memo.synthesis_notes))
 
     # --- III. Data Sources Used ---
     doc.add_page_break()
