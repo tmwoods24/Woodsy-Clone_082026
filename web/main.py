@@ -21,6 +21,8 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:3000",
         "http://localhost:5173",
+        "https://web-production-6ed0f.up.railway.app",
+        "https://id-preview--fd70892c-d992-442f-9744-d8b90e67828a.lovable.app",
     ],
     allow_credentials=True,
     allow_methods=["*"],
