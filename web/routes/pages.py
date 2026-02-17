@@ -1,0 +1,42 @@
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+
+from web.auth import is_authenticated
+from web.config import TEMPLATES_DIR
+from web.database import get_job, list_jobs
+
+router = APIRouter()
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+
+@router.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    if is_authenticated(request):
+        return RedirectResponse(url="/", status_code=303)
+    return templates.TemplateResponse("login.html", {"request": request})
+
+
+@router.get("/", response_class=HTMLResponse)
+async def upload_page(request: Request):
+    if not is_authenticated(request):
+        return RedirectResponse(url="/login", status_code=303)
+    return templates.TemplateResponse("upload.html", {"request": request})
+
+
+@router.get("/jobs/{job_id}", response_class=HTMLResponse)
+async def job_status_page(request: Request, job_id: str):
+    if not is_authenticated(request):
+        return RedirectResponse(url="/login", status_code=303)
+    job = await get_job(job_id)
+    if not job:
+        return RedirectResponse(url="/", status_code=303)
+    return templates.TemplateResponse("job_status.html", {"request": request, "job": job})
+
+
+@router.get("/history", response_class=HTMLResponse)
+async def job_history_page(request: Request):
+    if not is_authenticated(request):
+        return RedirectResponse(url="/login", status_code=303)
+    jobs = await list_jobs()
+    return templates.TemplateResponse("job_history.html", {"request": request, "jobs": jobs})

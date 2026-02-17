@@ -1,0 +1,144 @@
+import json
+import secrets
+import aiosqlite
+import sqlite3
+from datetime import datetime
+from web.config import DB_PATH
+
+CREATE_JOBS_TABLE = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    company_name TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT 'claude-sonnet-4-5-20250929',
+    status TEXT NOT NULL DEFAULT 'pending',
+    current_step TEXT,
+    progress_pct INTEGER DEFAULT 0,
+    files_uploaded TEXT,
+    dataroom_path TEXT,
+    output_dir TEXT,
+    result_summary TEXT,
+    error TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    completed_at TEXT,
+    file_count INTEGER DEFAULT 0,
+    user_email TEXT
+)
+"""
+
+CREATE_USERS_TABLE = """
+CREATE TABLE IF NOT EXISTS users (
+    email TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    name TEXT,
+    created_at TEXT DEFAULT (datetime('now'))
+)
+"""
+
+CREATE_INVITE_CODES_TABLE = """
+CREATE TABLE IF NOT EXISTS invite_codes (
+    code TEXT PRIMARY KEY,
+    created_at TEXT DEFAULT (datetime('now')),
+    used_by TEXT,
+    used_at TEXT
+)
+"""
+
+
+async def init_db():
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(CREATE_JOBS_TABLE)
+        await db.execute(CREATE_USERS_TABLE)
+        await db.execute(CREATE_INVITE_CODES_TABLE)
+        # Mark any stale "processing" jobs as failed on startup
+        await db.execute(
+            "UPDATE jobs SET status='failed', error='Server restarted' WHERE status IN ('pending', 'processing')"
+        )
+        await db.commit()
+
+
+# --- Users ---
+
+async def create_user(email: str, password_hash: str, name: str = None):
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "INSERT INTO users (email, password_hash, name) VALUES (?, ?, ?)",
+            (email, password_hash, name),
+        )
+        await db.commit()
+
+
+async def get_user(email: str) -> dict | None:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM users WHERE email = ?", (email,)) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+# --- Invite Codes ---
+
+async def create_invite_code() -> str:
+    code = secrets.token_urlsafe(8)
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute("INSERT INTO invite_codes (code) VALUES (?)", (code,))
+        await db.commit()
+    return code
+
+
+async def use_invite_code(code: str, email: str) -> bool:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM invite_codes WHERE code = ? AND used_by IS NULL", (code,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        if not row:
+            return False
+        await db.execute(
+            "UPDATE invite_codes SET used_by = ?, used_at = datetime('now') WHERE code = ?",
+            (email, code),
+        )
+        await db.commit()
+        return True
+
+
+async def create_job(job_id, company_name, model, files_uploaded, dataroom_path, output_dir):
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            """INSERT INTO jobs (id, company_name, model, status, files_uploaded, dataroom_path, output_dir, file_count)
+               VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)""",
+            (job_id, company_name, model, json.dumps(files_uploaded), dataroom_path, output_dir, len(files_uploaded))
+        )
+        await db.commit()
+
+
+async def get_job(job_id) -> dict | None:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)) as cursor:
+            row = await cursor.fetchone()
+            if row is None:
+                return None
+            return dict(row)
+
+
+async def list_jobs(limit=50) -> list[dict]:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(row) for row in rows]
+
+
+# Sync versions for use in background threads
+def update_job_sync(job_id, **fields):
+    set_clause = ", ".join(f"{k} = ?" for k in fields)
+    values = list(fields.values()) + [job_id]
+    conn = sqlite3.connect(str(DB_PATH))
+    try:
+        conn.execute(f"UPDATE jobs SET {set_clause} WHERE id = ?", values)
+        conn.commit()
+    finally:
+        conn.close()

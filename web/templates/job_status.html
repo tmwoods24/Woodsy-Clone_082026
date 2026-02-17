@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block title %}{{ job.company_name }} - VC Diligence Agent{% endblock %}
+
+{% block content %}
+<div class="page-container">
+    <div class="status-card">
+        <div class="status-header">
+            <h1>{{ job.company_name }}</h1>
+            <span class="badge badge-{{ job.status }}">{{ job.status | capitalize }}</span>
+        </div>
+
+        <div class="status-meta">
+            <span>Started: {{ job.created_at }}</span>
+            <span>Files: {{ job.file_count }}</span>
+            <span>Model: {{ job.model }}</span>
+        </div>
+
+        <!-- Progress section (shown while processing) -->
+        <div id="progress-section">
+            <div class="progress-bar-container">
+                <div class="progress-bar" id="progress-bar" style="width: {{ job.progress_pct }}%"></div>
+            </div>
+            <div class="progress-info">
+                <span id="progress-step">{{ job.current_step or 'Waiting...' }}</span>
+                <span id="progress-pct">{{ job.progress_pct }}%</span>
+            </div>
+            <div class="progress-elapsed" id="elapsed-time"></div>
+        </div>
+
+        <!-- Downloads (shown when completed) -->
+        <div id="download-section" style="display:none;">
+            <h2>Download Results</h2>
+            <div class="download-buttons">
+                <a href="/api/jobs/{{ job.id }}/download/docx" class="btn btn-primary">Download Word (.docx)</a>
+                <a href="/api/jobs/{{ job.id }}/download/json" class="btn btn-secondary">Download JSON</a>
+                <a href="/api/jobs/{{ job.id }}/download/md" class="btn btn-secondary">Download Markdown</a>
+                <button type="button" class="btn btn-email" onclick="openEmailModal()">Email me a summary</button>
+            </div>
+            <div id="result-summary" class="result-summary"></div>
+        </div>
+
+        <!-- Email modal -->
+        <div id="email-modal" class="modal-overlay" style="display:none;" onclick="closeEmailModal(event)">
+            <div class="modal-card" onclick="event.stopPropagation()">
+                <h3>Email me a summary</h3>
+                <p class="modal-desc">Enter recipient email(s), separated by commas.</p>
+                <input type="text" id="email-recipients" class="modal-input" placeholder="partner@firm.com, analyst@firm.com">
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-secondary" onclick="closeEmailModal()">Cancel</button>
+                    <button type="button" class="btn btn-primary" id="email-send-btn" onclick="sendEmail('{{ job.id }}')">Send</button>
+                </div>
+                <div id="email-feedback" class="email-feedback"></div>
+            </div>
+        </div>
+
+        <!-- Error (shown on failure) -->
+        <div id="error-section" style="display:none;">
+            <div class="error-box">
+                <h3>Error</h3>
+                <p id="error-message"></p>
+            </div>
+            <a href="/" class="btn btn-primary">Try Again</a>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/app.js"></script>
+<script>pollJobStatus("{{ job.id }}");</script>
+{% endblock %}

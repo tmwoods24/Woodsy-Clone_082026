@@ -1,0 +1,144 @@
+import io
+import re
+import sys
+import threading
+import contextlib
+from pathlib import Path
+from datetime import datetime
+
+from web.config import MAX_CONCURRENT_JOBS
+from web.database import update_job_sync
+
+# Limit concurrent extractions to avoid OpenAI rate limits
+_semaphore = threading.Semaphore(MAX_CONCURRENT_JOBS)
+
+
+class ProgressWriter(io.TextIOBase):
+    """Captures stdout from extract_full_memo() to track progress."""
+
+    def __init__(self, job_id: str, original_stdout):
+        self.job_id = job_id
+        self.original = original_stdout
+        self.section_count = 0
+
+    def write(self, text):
+        if self.original:
+            self.original.write(text)
+        if not text:
+            return 0
+
+        # Parse progress from extract_full_memo() print statements
+        if "Step 1:" in text or "Ingesting" in text.lower():
+            update_job_sync(self.job_id, current_step="Ingesting documents", progress_pct=5)
+        elif "Step 1.5" in text or "index" in text.lower():
+            update_job_sync(self.job_id, current_step="Building search index", progress_pct=10)
+        elif "Step 2:" in text and "in parallel" in text:
+            update_job_sync(self.job_id, current_step="Extracting sections in parallel", progress_pct=15)
+        elif "Step 2." in text and "Extracting" in text:
+            # Legacy sequential mode
+            self.section_count += 1
+            match = re.search(r"Extracting (.+?)\.{3}", text)
+            section = match.group(1) if match else f"Section {self.section_count}"
+            pct = 10 + int(self.section_count / 10 * 75)  # 10-85%
+            update_job_sync(
+                self.job_id,
+                current_step=f"Extracting {section} ({self.section_count}/10)",
+                progress_pct=pct,
+            )
+        elif re.search(r"\[\d+/10\].*DONE", text):
+            # Parallel mode: individual section completed
+            self.section_count += 1
+            match = re.search(r"\[\d+/10\]\s*(.+?)\s+DONE", text)
+            section = match.group(1) if match else f"Section {self.section_count}"
+            pct = 15 + int(self.section_count / 10 * 70)  # 15-85%
+            update_job_sync(
+                self.job_id,
+                current_step=f"Extracted {section} ({self.section_count}/10)",
+                progress_pct=pct,
+            )
+        elif "Parallel extraction complete" in text:
+            update_job_sync(self.job_id, current_step="All sections extracted", progress_pct=85)
+        elif "Step 3:" in text and "synthesis" in text.lower():
+            update_job_sync(self.job_id, current_step="Running synthesis agent", progress_pct=87)
+        elif "Memo extraction complete" in text:
+            update_job_sync(self.job_id, current_step="Finalizing memo", progress_pct=90)
+
+        return len(text)
+
+    def flush(self):
+        if self.original:
+            self.original.flush()
+
+
+def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, output_dir: str):
+    """Run extraction in a background thread."""
+    # Add project root to path so imports work
+    project_root = str(Path(__file__).parent.parent)
+    if project_root not in sys.path:
+        sys.path.insert(0, project_root)
+
+    from extract_memo import extract_full_memo, format_memo_docx, format_memo_markdown
+
+    _semaphore.acquire()
+    try:
+        update_job_sync(job_id, status="processing", current_step="Starting extraction", progress_pct=0)
+
+        # Capture stdout for progress tracking
+        writer = ProgressWriter(job_id, sys.stdout)
+        with contextlib.redirect_stdout(writer):
+            memo = extract_full_memo(
+                dataroom_path=dataroom_path,
+                company_name=company_name,
+                model=model,
+                verbose=True,
+            )
+
+        # Save outputs
+        out = Path(output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        name = company_name.lower().replace(" ", "_")
+
+        update_job_sync(job_id, current_step="Saving output files", progress_pct=95)
+
+        # JSON
+        json_path = out / f"{name}_memo.json"
+        with open(json_path, "w", encoding="utf-8") as f:
+            f.write(memo.model_dump_json(indent=2))
+
+        # Markdown
+        md_path = out / f"{name}_memo.md"
+        with open(md_path, "w", encoding="utf-8") as f:
+            f.write(format_memo_markdown(memo))
+
+        # DOCX
+        docx_path = out / f"{name}_memo.docx"
+        format_memo_docx(memo, str(docx_path))
+
+        update_job_sync(
+            job_id,
+            status="completed",
+            current_step="Done",
+            progress_pct=100,
+            completed_at=datetime.utcnow().isoformat(),
+            result_summary="Memo generated successfully",
+        )
+
+    except Exception as e:
+        update_job_sync(
+            job_id,
+            status="failed",
+            error=str(e),
+            completed_at=datetime.utcnow().isoformat(),
+        )
+    finally:
+        _semaphore.release()
+
+
+def start_job(job_id: str, dataroom_path: str, company_name: str, model: str, output_dir: str):
+    thread = threading.Thread(
+        target=_run_job,
+        args=(job_id, dataroom_path, company_name, model, output_dir),
+        daemon=True,
+    )
+    thread.start()
+    return thread

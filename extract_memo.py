@@ -1,0 +1,1733 @@
+"""
+Full Memo Extraction for VC Diligence Agent
+
+Extracts a complete investment memo from ingested documents,
+respecting the ground truth hierarchy (diligence research > company materials).
+"""
+
+import os
+import sys
+import json
+import re
+import time
+from pathlib import Path
+from typing import List, Optional, Dict
+from datetime import date
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from dotenv import load_dotenv
+load_dotenv()
+
+from openai import OpenAI
+from pydantic import BaseModel
+
+from ingest import ingest_dataroom, IngestionResult
+from schemas import (
+    DocumentChunk, SourceCategory, SOURCE_PRIORITY,
+    InvestmentMemo, ExecutiveSummary, FiveMsSummary,
+    ManagementTeam, Founder, MarketOpportunity, MarketSizing,
+    BusinessModel, RevenueModel, ProductTechnology, GTMStrategy,
+    TractionMomentum, CompetitiveLandscape, MoatDefensibility,
+    RisksOpenQuestions, Risk, RiskCategory, InvestmentFit,
+    Citation, SynthesisOutput, CrossSectionIssue
+)
+from rag_setup import initialize_rag, RAGManager
+from specialist_prompts import SPECIALIST_PROMPTS
+
+
+# =============================================================================
+# SECTION QUERIES FOR SEMANTIC RETRIEVAL
+# =============================================================================
+
+# Single query per section (for backward compatibility)
+SECTION_QUERIES = {
+    "Executive Summary": """
+        What is the company's mission, problem being solved, and unique insight?
+        What traction and momentum has the company achieved?
+        What are the key highlights across team, market, business model, and competitive moat?
+    """,
+    "Management Team": """
+        Who are the founders and key team members?
+        What is their domain expertise, startup experience, and technical background?
+        What gaps exist in the team? What is their commitment level and coachability?
+    """,
+    "Market Opportunity": """
+        What customer pain is being addressed? Who is the ideal customer?
+        What is the TAM, SAM, and SOM? How was market sizing calculated?
+        What is the wedge market? What are the macro tailwinds and adoption barriers?
+    """,
+    "Business Model": """
+        How does the company make money? Who pays and what is the pricing model?
+        What is the revenue model (SaaS, hardware, consumables, licensing)?
+        What are the gross margins, unit economics, and capital intensity?
+    """,
+    "Product & Technology": """
+        What is the product and technical breakthrough?
+        What is the technology readiness level (TRL) and proof that it works?
+        What are the technical risks, scale-up challenges, and manufacturability concerns?
+    """,
+    "Go-To-Market Strategy": """
+        Who is the first buyer and how will the company reach them?
+        What is the channel strategy, sales cycle, and go-to-market plan?
+        What regulatory hurdles or partnerships are needed?
+    """,
+    "Traction & Momentum": """
+        What accomplishments, customers, pilots, or revenue has the company achieved?
+        What third-party validation, awards, or grants have they received?
+        What is the fundraising history and technical/commercial milestones?
+    """,
+    "Competitive Landscape": """
+        How do customers solve this problem today? Who are the competitors?
+        Why is this solution meaningfully better? What is the differentiation?
+        What competitive advantages exist and how durable are they?
+    """,
+    "Moat & Defensibility": """
+        What prevents competitors from copying this solution?
+        What intellectual property, regulatory barriers, or network effects exist?
+        What are the switching costs and how does the moat strengthen over time?
+    """,
+    "Risks & Open Questions": """
+        What could kill this company? What are the biggest risks?
+        What assumptions are unproven? What execution bottlenecks exist?
+        What questions should we ask the founders? What external dependencies exist?
+    """,
+}
+
+
+# =============================================================================
+# QUERY EXPANSION FOR IMPROVED RETRIEVAL
+# =============================================================================
+
+# Multiple queries per section for better coverage
+SECTION_QUERY_EXPANSIONS = {
+    "Executive Summary": [
+        "What is the company's mission, problem being solved, and unique value proposition?",
+        "What traction, revenue, customers, and key milestones has the company achieved?",
+        "What makes this company's approach unique? What is the key insight or breakthrough?",
+        "Summarize the team background, market size, and business model briefly.",
+    ],
+    "Management Team": [
+        "Who are the founders and what are their backgrounds, education, and prior experience?",
+        "What domain expertise do the founders have in this industry or technology?",
+        "What startup or entrepreneurial experience does the team have?",
+        "What are the team's gaps in skills, experience, or functional areas?",
+        "Is the team full-time committed? How coachable are they?",
+    ],
+    "Market Opportunity": [
+        "What is the TAM (Total Addressable Market)? How was it calculated?",
+        "What is the SAM (Serviceable Addressable Market) and SOM (Serviceable Obtainable Market)?",
+        "What customer pain or problem is being addressed? How urgent is it?",
+        "Who is the ideal customer profile (ICP)? What is the wedge market or initial target segment?",
+        "What macro trends or tailwinds support this market? What are the adoption barriers?",
+    ],
+    "Business Model": [
+        "How does the company make money? What is the revenue model?",
+        "Who pays for the product? What is the pricing strategy or pricing model?",
+        "What are the gross margins, unit economics, and contribution margins?",
+        "Is the revenue recurring (SaaS, subscription) or one-time (hardware, services)?",
+        "What is the capital intensity? Working capital requirements?",
+    ],
+    "Product & Technology": [
+        "What is the product? What does it do and how does it work?",
+        "What is the technical breakthrough or innovation? What makes it novel?",
+        "What is the Technology Readiness Level (TRL)? Has it been proven to work?",
+        "What proof exists that the technology works? Performance data, test results, prototypes?",
+        "What are the technical risks? Scale-up challenges? Manufacturability concerns?",
+    ],
+    "Go-To-Market Strategy": [
+        "Who is the first buyer or initial customer? How will the company reach them?",
+        "What is the channel strategy? Direct sales, partners, OEMs, online?",
+        "What is the sales cycle length? How long to close a deal?",
+        "What proof points or validation do customers need before buying?",
+        "What regulatory approvals or partnerships are required to go to market?",
+    ],
+    "Traction & Momentum": [
+        "What revenue, customers, or pilots has the company achieved?",
+        "What are the key accomplishments and milestones to date?",
+        "What third-party validation, awards, grants, or recognition has the company received?",
+        "What is the fundraising history? Previous rounds, investors, amounts raised?",
+        "What are the upcoming technical and commercial milestones?",
+    ],
+    "Competitive Landscape": [
+        "Who are the main competitors? What are their products and market positions?",
+        "How do customers solve this problem today? What are the alternatives?",
+        "Why is this solution meaningfully better than existing alternatives?",
+        "What is the key differentiation? Cost, performance, features, or other factors?",
+        "How durable is the competitive advantage? Can competitors easily replicate it?",
+    ],
+    "Moat & Defensibility": [
+        "What prevents competitors from copying this solution?",
+        "What intellectual property (patents, trade secrets, know-how) does the company have?",
+        "What regulatory barriers, certifications, or approvals create defensibility?",
+        "Are there network effects, data advantages, or workflow lock-in?",
+        "What switching costs exist? How does the moat strengthen over time?",
+    ],
+    "Risks & Open Questions": [
+        "What could kill this company? What are the biggest existential risks?",
+        "What key assumptions are unproven? What needs to be validated?",
+        "What execution risks or bottlenecks could delay or derail the company?",
+        "What market, technology, or regulatory risks exist?",
+        "What external dependencies (partners, suppliers, approvals) create risk?",
+    ],
+}
+
+
+# =============================================================================
+# PROMPT TEMPLATES
+# =============================================================================
+
+SYSTEM_PROMPT = """You are an expert VC analyst preparing an investment memo.
+
+CRITICAL RULES:
+1. GROUND TRUTH HIERARCHY: When facts conflict between sources, ALWAYS use the higher priority source:
+   - Priority 1 (HIGHEST): diligence_research - Your team's verified findings
+   - Priority 2: third_party - External analyst reports
+   - Priority 3: customer_reference - Customer interviews
+   - Priority 4: company_provided - Pitch deck, company docs
+   - Priority 5 (LOWEST): web_research - General web info
+
+2. When company-provided figures conflict with diligence research, USE the diligence research figure and note the discrepancy in the discrepancies field. NEVER invent, hallucinate, or assume numbers that are not explicitly stated in the source documents.
+
+3. INLINE CITATIONS: Embed citations directly in your text, NOT in a separate citations array.
+   Format: (category, Document Name, pg. X)
+   - Use human-readable category names WITHOUT underscores: "diligence research", "third party", "customer reference", "company provided", "web research"
+   - Example: "$9B TAM (third party, Rhoic_Market analysis.docx, pg. 1)"
+   - If no page number is available, omit the pg. part: "(company provided, Rhoic.pdf)"
+   - Place citations immediately after the claim they support, within the same sentence or at the end of it.
+   - Leave the "citations" array EMPTY (citations: []) in your JSON output — all citations go inline in the text.
+   - EXCEPTION: Do NOT include inline citations in the Executive Summary or the five_ms fields. Those sections should read cleanly without citation markers.
+
+4. Be intellectually honest - flag gaps, unverified claims, and risks.
+
+5. Use the exact field names and structure provided in the schema.
+
+6. EXTRACT AGGRESSIVELY: Do NOT leave fields null when the documents contain relevant data.
+   Analytical estimates, ranges, scenario calculations, and contextual figures all count as valid data.
+   A field should only be null if the documents genuinely say nothing about it.
+
+7. Use neutral, factual language. Avoid subjective adjectives like 'compelling', 'promising',
+   'significant', 'strong', 'impressive'. State facts plainly and let readers draw their own conclusions.
+
+8. DISCREPANCY TRACKING: For each section, actively look for contradictions between company materials
+   (priority 4) and diligence research (priority 1) or third-party reports (priority 2).
+   List these in the 'discrepancies' field with both claims and their sources."""
+
+
+def nodes_to_chunks(nodes) -> List[DocumentChunk]:
+    """Convert LlamaIndex NodeWithScore objects back to DocumentChunk objects."""
+    from schemas import DocumentType
+
+    chunks = []
+    for node_with_score in nodes:
+        node = node_with_score.node
+        metadata = node.metadata
+
+        # Reconstruct DocumentChunk from node metadata
+        # Note: source_type is DocumentType enum, source_category is SourceCategory enum
+        source_type_str = metadata.get("source_type", "PDF")
+        source_category_str = metadata.get("source_category", "COMPANY_PROVIDED")
+
+        # Convert string to enum (handle both uppercase enum names and enum values)
+        try:
+            # Try as enum member name first (e.g., "PDF")
+            source_type = DocumentType[source_type_str.upper()]
+        except (KeyError, AttributeError):
+            try:
+                # Try as enum value (e.g., "pdf")
+                source_type = DocumentType(source_type_str)
+            except (ValueError, AttributeError):
+                # Fallback to PDF
+                source_type = DocumentType.PDF
+
+        try:
+            source_category = SourceCategory[source_category_str.upper()]
+        except (KeyError, AttributeError):
+            try:
+                source_category = SourceCategory(source_category_str)
+            except (ValueError, AttributeError):
+                source_category = SourceCategory.COMPANY_PROVIDED
+
+        chunk = DocumentChunk(
+            source_file=metadata.get("source_file", "Unknown"),
+            source_type=source_type,
+            source_category=source_category,
+            page_or_slide=metadata.get("page_or_slide"),
+            section_title=metadata.get("section_title"),
+            content=node.text,
+            metadata={k: v for k, v in metadata.items() if k not in ["source_file", "source_type", "source_category"]},
+            chunk_id=metadata.get("chunk_id")
+        )
+        chunks.append(chunk)
+
+    return chunks
+
+
+def retrieve_with_query_expansion(
+    rag_manager,
+    section_name: str,
+    top_k_per_query: int = 10,
+    use_expansion: bool = True,
+    filters: Optional[Dict] = None,
+    verbose: bool = False
+) -> List[DocumentChunk]:
+    """
+    Retrieve chunks using query expansion for better coverage
+
+    Args:
+        rag_manager: RAG manager instance
+        section_name: Name of the memo section
+        top_k_per_query: Number of chunks to retrieve per query
+        use_expansion: Use multiple queries (True) or single query (False)
+        filters: Metadata filters (e.g., {"source_category": "DILIGENCE_RESEARCH"})
+        verbose: Print retrieval details
+
+    Returns:
+        Deduplicated list of relevant chunks
+    """
+    if use_expansion and section_name in SECTION_QUERY_EXPANSIONS:
+        # Use multiple queries
+        queries = SECTION_QUERY_EXPANSIONS[section_name]
+
+        if verbose:
+            print(f"  [EXPAND] Using {len(queries)} queries for better coverage")
+            if filters:
+                print(f"  [FILTER] Applying filters: {filters}")
+
+        all_chunks = []
+        seen_chunk_ids = set()
+
+        for i, query in enumerate(queries, 1):
+            if verbose:
+                print(f"    Query {i}/{len(queries)}: {query[:80]}...")
+
+            # Retrieve chunks for this query
+            results = rag_manager.retrieve(query.strip(), top_k=top_k_per_query, filters=filters)
+            query_chunks = nodes_to_chunks(results)
+
+            # Deduplicate by chunk_id
+            for chunk in query_chunks:
+                chunk_id = chunk.chunk_id or f"{chunk.source_file}_{chunk.page_or_slide}_{hash(chunk.content[:100])}"
+                if chunk_id not in seen_chunk_ids:
+                    seen_chunk_ids.add(chunk_id)
+                    all_chunks.append(chunk)
+
+        if verbose:
+            print(f"  [OK] Retrieved {len(all_chunks)} unique chunks from {len(queries)} queries")
+
+        # Sort by priority (diligence research first)
+        all_chunks.sort(key=lambda c: c.priority)
+
+        return all_chunks
+
+    else:
+        # Fallback to single query
+        query = SECTION_QUERIES.get(section_name, "").strip()
+
+        if verbose:
+            print(f"  [SEARCH] Single query: {query[:100]}...")
+            if filters:
+                print(f"  [FILTER] Applying filters: {filters}")
+
+        results = rag_manager.retrieve(query, top_k=top_k_per_query, filters=filters)
+        return nodes_to_chunks(results)
+
+
+def build_extraction_prompt(
+    section_name: str,
+    schema_description: str,
+    chunks: List[DocumentChunk],
+    company_name: str
+) -> str:
+    """Build extraction prompt with prioritized chunks."""
+
+    # Sort chunks by priority (lower number = higher priority)
+    sorted_chunks = sorted(chunks, key=lambda c: c.priority)
+
+    # Format chunks with priority labels
+    formatted_chunks = []
+    for chunk in sorted_chunks:
+        priority_label = f"[PRIORITY {chunk.priority}] [{chunk.source_category.value}]"
+        source_info = f"{chunk.source_file}"
+        if chunk.page_or_slide:
+            source_info += f" (page/slide {chunk.page_or_slide})"
+
+        formatted_chunks.append(
+            f"{priority_label} {source_info}\n{chunk.content[:3000]}"
+        )
+
+    chunks_text = "\n\n---\n\n".join(formatted_chunks[:30])  # Limit to 30 most relevant
+
+    return f"""Extract the {section_name} section for {company_name}.
+
+CRITICAL INSTRUCTIONS:
+1. Priority 1 sources (diligence_research) override Priority 4 sources (company_provided) when facts conflict.
+2. ONLY use numbers and facts that are EXPLICITLY stated in the documents below. NEVER invent, assume, or hallucinate figures. If a number does not appear in the documents, do not include it.
+3. Extract data even when it is NOT explicitly labeled with a term like "SAM" or "SOM":
+   - A diligence paragraph estimating "the realistic serviceable market is $500M-$1.5B" IS the SAM.
+   - A bottoms-up calculation like "2 OEMs x 750 sites x 20% conversion x $25k = $3.75M/year" IS the SOM.
+   - But a sub-market segment size (like "depth filters are $2.3B-$5.0B") is NOT the SAM unless the source explicitly says it represents the company's serviceable market.
+4. When a source provides a range, include the full range as the field value.
+5. When diligence research provides a different figure than the company's own claims, prefer the diligence figure and note the discrepancy.
+6. Fill every field you can. Only use null when the documents genuinely contain NO relevant information for that field.
+7. Populate the 'discrepancies' field with any conflicts between sources. Format each as:
+   "[Claim from Source A] vs [Claim from Source B]" with file names.
+
+DOCUMENTS (sorted by priority - use higher priority sources when conflicts exist):
+
+{chunks_text}
+
+---
+
+OUTPUT SCHEMA:
+{schema_description}
+
+CITATION REQUIREMENTS:
+- Every factual claim, number, or substantive statement MUST have an inline citation embedded directly in the text.
+- Format: (category, Document Name, pg. X)
+  - Use human-readable category names WITHOUT underscores: "diligence research", "third party", "customer reference", "company provided", "web research"
+  - Example: "The TAM is estimated at $9B (third party, Rhoic_Market analysis.docx, pg. 1)"
+  - If no page number: "(company provided, Rhoic.pdf)"
+- Place citations right after the claim they support.
+- Do NOT populate the "citations" array in JSON. Set it to an empty list: "citations": []
+- Aim for at least 3-5 inline citations per section. More is better.
+
+Return ONLY valid JSON matching the schema."""
+
+
+# =============================================================================
+# SECTION EXTRACTORS
+# =============================================================================
+
+def _extract_json_from_text(text: str) -> dict:
+    """Extract JSON from LLM response, handling markdown code fences."""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    match = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", text, re.DOTALL)
+    if match:
+        try:
+            return json.loads(match.group(1))
+        except json.JSONDecodeError:
+            pass
+
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1:
+        try:
+            return json.loads(text[start : end + 1])
+        except json.JSONDecodeError:
+            pass
+
+    raise ValueError(f"Could not extract JSON from response:\n{text[:500]}...")
+
+
+def extract_section(
+    client,
+    section_name: str,
+    schema_class: type[BaseModel],
+    chunks: List[DocumentChunk],
+    company_name: str,
+    model: str = "gpt-4o",
+    system_prompt: str = None,
+    max_retries: int = 3
+) -> dict:
+    """Extract a single section using the LLM with retry logic for rate limits.
+
+    Supports both OpenAI and Anthropic clients. The client type is auto-detected.
+    Uses specialist system prompt if provided, otherwise falls back to generic.
+    """
+    if system_prompt is None:
+        system_prompt = SYSTEM_PROMPT
+
+    is_anthropic = hasattr(client, "messages") and not hasattr(client, "chat")
+
+    # Get schema description from Pydantic model
+    schema_json = json.dumps(schema_class.model_json_schema(), indent=2)
+
+    prompt = build_extraction_prompt(
+        section_name=section_name,
+        schema_description=schema_json,
+        chunks=chunks,
+        company_name=company_name
+    )
+
+    for attempt in range(max_retries):
+        try:
+            if is_anthropic:
+                response = client.messages.create(
+                    model=model,
+                    max_tokens=8192,
+                    temperature=0.1,
+                    system=system_prompt,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                return _extract_json_from_text(response.content[0].text)
+            else:
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": prompt}
+                    ],
+                    response_format={"type": "json_object"},
+                    temperature=0.1
+                )
+                return json.loads(response.choices[0].message.content)
+        except Exception as e:
+            if "rate_limit" in str(e).lower() or "429" in str(e) or "overloaded" in str(e).lower():
+                wait_time = 15 * (attempt + 1)  # 15s, 30s, 45s
+                print(f"    Rate limit hit, waiting {wait_time}s...")
+                time.sleep(wait_time)
+            else:
+                raise e
+
+    raise Exception(f"Failed after {max_retries} retries")
+
+
+# =============================================================================
+# PHASE 2: SYNTHESIS LAYER
+# =============================================================================
+
+def synthesize_memo(
+    client,
+    memo: InvestmentMemo,
+    model: str = "gpt-4o",
+    verbose: bool = True,
+    max_retries: int = 3
+) -> SynthesisOutput:
+    """
+    Phase 2 synthesis: cross-reference all 10 specialist sections and produce
+    a revised Executive Summary, cross-section issues, and coherence notes.
+
+    Args:
+        client: OpenAI or Anthropic client
+        memo: The assembled InvestmentMemo from Phase 1
+        model: Model to use for synthesis
+        verbose: Print progress
+        max_retries: Retry count for rate limits
+
+    Returns:
+        SynthesisOutput with revised exec summary and cross-section analysis
+    """
+    from specialist_prompts import SYNTHESIS_AGENT_PROMPT
+
+    is_anthropic = hasattr(client, "messages") and not hasattr(client, "chat")
+
+    # Serialize all 10 sections to JSON for the synthesis agent
+    section_data = {
+        "executive_summary": memo.executive_summary.model_dump(mode="json"),
+        "management_team": memo.management_team.model_dump(mode="json"),
+        "market_opportunity": memo.market_opportunity.model_dump(mode="json"),
+        "business_model": memo.business_model.model_dump(mode="json"),
+        "product_technology": memo.product_technology.model_dump(mode="json"),
+        "gtm_strategy": memo.gtm_strategy.model_dump(mode="json"),
+        "traction_momentum": memo.traction_momentum.model_dump(mode="json"),
+        "competitive_landscape": memo.competitive_landscape.model_dump(mode="json"),
+        "moat_defensibility": memo.moat_defensibility.model_dump(mode="json"),
+        "risks_open_questions": memo.risks_open_questions.model_dump(mode="json"),
+    }
+
+    # Get the output schema
+    schema_json = json.dumps(SynthesisOutput.model_json_schema(), indent=2)
+
+    prompt = f"""You are reviewing a complete investment memo for {memo.company_name}.
+
+Below are the outputs from 10 specialist analysts who each extracted their section independently.
+They did NOT see each other's work. Your job is to synthesize them into a coherent whole.
+
+COMPANY: {memo.company_name}
+SECTOR: {memo.sector}
+STAGE: {memo.stage}
+
+=== ALL 10 SPECIALIST SECTION OUTPUTS ===
+
+{json.dumps(section_data, indent=2, default=str)}
+
+=== END OF SECTION OUTPUTS ===
+
+OUTPUT SCHEMA:
+{schema_json}
+
+INSTRUCTIONS:
+1. Rewrite the Executive Summary using insights from ALL 9 other sections. The Five M's must directly
+   reflect the specialist findings, not just RAG-retrieved chunks. Do NOT include inline citations
+   in the Executive Summary — it should read clean.
+2. Identify cross-section contradictions, gaps, and tensions.
+3. Note any null fields in one section where another section contains relevant data.
+4. Generate additional questions for founders based on cross-section analysis.
+5. Provide a brief coherence assessment.
+
+Return ONLY valid JSON matching the SynthesisOutput schema."""
+
+    for attempt in range(max_retries):
+        try:
+            if is_anthropic:
+                response = client.messages.create(
+                    model=model,
+                    max_tokens=8192,
+                    temperature=0.1,
+                    system=SYNTHESIS_AGENT_PROMPT,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                raw = _extract_json_from_text(response.content[0].text)
+            else:
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": SYNTHESIS_AGENT_PROMPT},
+                        {"role": "user", "content": prompt}
+                    ],
+                    response_format={"type": "json_object"},
+                    temperature=0.1
+                )
+                raw = json.loads(response.choices[0].message.content)
+
+            return SynthesisOutput(**raw)
+
+        except Exception as e:
+            if "rate_limit" in str(e).lower() or "429" in str(e) or "overloaded" in str(e).lower():
+                wait_time = 15 * (attempt + 1)
+                if verbose:
+                    print(f"    Synthesis rate limit hit, waiting {wait_time}s...")
+                time.sleep(wait_time)
+            else:
+                raise e
+
+    raise Exception(f"Synthesis failed after {max_retries} retries")
+
+
+def apply_synthesis(memo: InvestmentMemo, synthesis: SynthesisOutput, verbose: bool = True) -> InvestmentMemo:
+    """
+    Apply synthesis results back onto the memo.
+
+    Patches the Executive Summary, adds cross-section issues,
+    and appends additional founder questions.
+    """
+    # Replace Executive Summary with the synthesized version
+    memo.executive_summary = synthesis.revised_executive_summary
+
+    # Add cross-section issues
+    memo.cross_section_issues = synthesis.cross_section_issues
+
+    # Add coherence notes
+    memo.synthesis_notes = synthesis.coherence_notes
+
+    # Append additional founder questions to the Risks section
+    if synthesis.additional_questions_for_founders:
+        existing = set(memo.risks_open_questions.questions_for_founders or [])
+        for q in synthesis.additional_questions_for_founders:
+            if q not in existing:
+                memo.risks_open_questions.questions_for_founders.append(q)
+
+    if verbose:
+        print(f"  [SYNTHESIS] Executive Summary rewritten with full context")
+        print(f"  [SYNTHESIS] {len(synthesis.cross_section_issues)} cross-section issues identified")
+        if synthesis.recovered_fields:
+            print(f"  [SYNTHESIS] {len(synthesis.recovered_fields)} field recoveries noted")
+        print(f"  [SYNTHESIS] {len(synthesis.additional_questions_for_founders)} additional founder questions added")
+
+    return memo
+
+
+def extract_full_memo(
+    dataroom_path: str,
+    company_name: str,
+    model: str = "gpt-4o",
+    verbose: bool = True,
+    use_rag: bool = True,
+    top_k: int = 20,
+    use_query_expansion: bool = True,
+    use_synthesis: bool = True
+) -> InvestmentMemo:
+    """
+    Extract a complete investment memo from a data room.
+
+    Args:
+        dataroom_path: Path to the company's data room folder
+        company_name: Name of the company
+        model: OpenAI model to use
+        verbose: Print progress
+        use_rag: Use semantic retrieval (True) or pass all chunks (False)
+        top_k: Number of chunks to retrieve per section (if use_rag=True)
+        use_query_expansion: Use multiple queries per section for better coverage
+        use_synthesis: Run Phase 2 synthesis to cross-reference sections and rewrite exec summary
+
+    Returns:
+        Complete InvestmentMemo object
+    """
+
+    # Initialize LLM client based on model name
+    if model.startswith("claude-"):
+        import anthropic
+        client = anthropic.Anthropic()
+    else:
+        client = OpenAI()
+
+    # Ingest documents
+    if verbose:
+        print(f"\n{'='*60}")
+        print(f"Extracting Investment Memo for: {company_name}")
+        print(f"{'='*60}\n")
+        print("Step 1: Ingesting documents...")
+
+    result = ingest_dataroom(dataroom_path, verbose=False)
+    chunks = result.chunks
+
+    if verbose:
+        by_cat = result.by_category()
+        print(f"  Total chunks: {len(chunks)}")
+        for cat in sorted(by_cat.keys(), key=lambda c: SOURCE_PRIORITY.get(c, 99)):
+            print(f"    [{SOURCE_PRIORITY.get(cat)}] {cat.value}: {len(by_cat[cat])} chunks")
+
+    # Initialize RAG if enabled
+    rag_manager = None
+    if use_rag:
+        if verbose:
+            print(f"\nStep 1.5: Indexing documents for semantic retrieval...")
+
+        rag_manager = initialize_rag(load_existing=False)
+
+        # Use intelligent caching (checks if reindexing is needed)
+        rag_manager.index_with_cache(chunks, show_progress=False)
+
+        if verbose:
+            stats = rag_manager.get_stats()
+            print(f"  [OK] Indexed {stats['num_vectors']} vectors")
+            print(f"  [OK] Will retrieve top-{top_k} relevant chunks per section")
+
+    # Extract each section
+    sections = {}
+    all_retrieved_sources = []  # Track every source file actually retrieved across sections
+
+    section_configs = [
+        ("Executive Summary", ExecutiveSummary, "executive_summary"),
+        ("Management Team", ManagementTeam, "management_team"),
+        ("Market Opportunity", MarketOpportunity, "market_opportunity"),
+        ("Business Model", BusinessModel, "business_model"),
+        ("Product & Technology", ProductTechnology, "product_technology"),
+        ("Go-To-Market Strategy", GTMStrategy, "gtm_strategy"),
+        ("Traction & Momentum", TractionMomentum, "traction_momentum"),
+        ("Competitive Landscape", CompetitiveLandscape, "competitive_landscape"),
+        ("Moat & Defensibility", MoatDefensibility, "moat_defensibility"),
+        ("Risks & Open Questions", RisksOpenQuestions, "risks_open_questions"),
+    ]
+
+    def _process_section(section_name, schema_class, field_name, section_index):
+        """Process a single section: retrieve chunks + extract via LLM.
+
+        Returns (field_name, section_data, retrieved_sources) or raises on failure.
+        """
+        if verbose:
+            print(f"\n  [{section_index+1}/10] Extracting {section_name}...")
+
+        # Get relevant chunks using semantic retrieval or all chunks
+        if use_rag and rag_manager:
+            if use_query_expansion:
+                section_top_k = rag_manager.config.get_top_k_for_section(section_name)
+                num_queries = len(SECTION_QUERY_EXPANSIONS.get(section_name, [SECTION_QUERIES[section_name]]))
+                top_k_per_query = max(section_top_k // num_queries, 5)
+
+                relevant_chunks = retrieve_with_query_expansion(
+                    rag_manager=rag_manager,
+                    section_name=section_name,
+                    top_k_per_query=top_k_per_query,
+                    use_expansion=True,
+                    verbose=False  # Suppress per-chunk logs in parallel mode
+                )
+            else:
+                query = SECTION_QUERIES.get(section_name, "").strip()
+                section_top_k = rag_manager.config.get_top_k_for_section(section_name)
+                results = rag_manager.retrieve(query, top_k=section_top_k)
+                relevant_chunks = nodes_to_chunks(results)
+
+            # Always include ALL diligence research chunks — they are short,
+            # highest-priority, and too important to risk filtering via semantic search
+            retrieved_ids = {c.chunk_id for c in relevant_chunks if c.chunk_id}
+            diligence_added = 0
+            for chunk in chunks:
+                if (chunk.source_category == SourceCategory.DILIGENCE_RESEARCH
+                        and (chunk.chunk_id not in retrieved_ids)):
+                    relevant_chunks.append(chunk)
+                    diligence_added += 1
+            if verbose and diligence_added > 0:
+                print(f"  [{section_index+1}/10] {section_name}: +{diligence_added} diligence chunks guaranteed")
+
+            if verbose:
+                by_cat = {}
+                for chunk in relevant_chunks:
+                    cat = chunk.source_category
+                    by_cat[cat] = by_cat.get(cat, 0) + 1
+                cat_summary = ", ".join([f"{cat.value}: {count}" for cat, count in sorted(by_cat.items(), key=lambda x: SOURCE_PRIORITY.get(x[0], 99))])
+                print(f"  [{section_index+1}/10] {section_name}: {len(relevant_chunks)} chunks ({cat_summary})")
+        else:
+            relevant_chunks = chunks
+
+        # Track retrieved sources
+        retrieved_sources = [chunk.source_file for chunk in relevant_chunks]
+
+        # Use specialist prompt if available
+        specialist_prompt = SPECIALIST_PROMPTS.get(section_name)
+        if verbose and specialist_prompt:
+            analyst_line = specialist_prompt.split('\n')[0]
+            print(f"  [{section_index+1}/10] {section_name} specialist: {analyst_line[:60]}...")
+
+        section_data = extract_section(
+            client=client,
+            section_name=section_name,
+            schema_class=schema_class,
+            chunks=relevant_chunks,
+            company_name=company_name,
+            model=model,
+            system_prompt=specialist_prompt,
+        )
+
+        if verbose:
+            print(f"  [{section_index+1}/10] {section_name} DONE")
+
+        return field_name, section_data, retrieved_sources
+
+    # Run all sections in parallel (I/O-bound LLM calls benefit from concurrency)
+    max_workers = min(10, len(section_configs))  # One thread per section
+    if verbose:
+        print(f"\nStep 2: Extracting {len(section_configs)} sections in parallel (max_workers={max_workers})...")
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        future_to_section = {
+            executor.submit(_process_section, name, schema, field, idx): (name, field)
+            for idx, (name, schema, field) in enumerate(section_configs)
+        }
+
+        for future in as_completed(future_to_section):
+            section_name, field_name = future_to_section[future]
+            try:
+                field_name, section_data, retrieved_sources = future.result()
+                sections[field_name] = section_data
+                all_retrieved_sources.extend(retrieved_sources)
+            except Exception as e:
+                if verbose:
+                    print(f"  [ERR] Error extracting {section_name}: {e}")
+                sections[field_name] = None
+
+    if verbose:
+        completed = sum(1 for v in sections.values() if v is not None)
+        print(f"\n  [OK] Parallel extraction complete: {completed}/{len(section_configs)} sections succeeded")
+
+    # Helper to safely build section (handle None from failed extractions)
+    def safe_section(schema_class, data):
+        if data is None or data == {}:
+            # Create minimal valid object with placeholder values
+            # Get required fields from schema
+            schema = schema_class.model_json_schema()
+            required = schema.get("required", [])
+            data = {}
+            for field in required:
+                prop = schema.get("properties", {}).get(field, {})
+                field_type = prop.get("type", "string")
+                if field_type == "string":
+                    data[field] = "[Section extraction failed - data unavailable]"
+                elif field_type == "array":
+                    data[field] = []
+                elif field_type == "object":
+                    data[field] = {}
+                elif field_type == "number":
+                    data[field] = 0
+                elif field_type == "boolean":
+                    data[field] = False
+        try:
+            return schema_class(**data)
+        except Exception as e:
+            print(f"    Warning: Could not create {schema_class.__name__}: {e}")
+            # Last resort - try to create with model_construct (skips validation)
+            return schema_class.model_construct(**data)
+
+    # Build the full memo
+    memo = InvestmentMemo(
+        company_name=company_name,
+        sector="Water Technology / Advanced Materials",
+        stage="Pre-Seed",
+        date_prepared=date.today(),
+        prepared_by="AI Diligence Agent",
+
+        executive_summary=safe_section(ExecutiveSummary, sections.get("executive_summary")),
+        management_team=safe_section(ManagementTeam, sections.get("management_team")),
+        market_opportunity=safe_section(MarketOpportunity, sections.get("market_opportunity")),
+        business_model=safe_section(BusinessModel, sections.get("business_model")),
+        product_technology=safe_section(ProductTechnology, sections.get("product_technology")),
+        gtm_strategy=safe_section(GTMStrategy, sections.get("gtm_strategy")),
+        traction_momentum=safe_section(TractionMomentum, sections.get("traction_momentum")),
+        competitive_landscape=safe_section(CompetitiveLandscape, sections.get("competitive_landscape")),
+        moat_defensibility=safe_section(MoatDefensibility, sections.get("moat_defensibility")),
+        risks_open_questions=safe_section(RisksOpenQuestions, sections.get("risks_open_questions")),
+
+        data_sources_used=list(dict.fromkeys(all_retrieved_sources))  # Deduplicated, preserves retrieval order
+    )
+
+    # =========================================================================
+    # PHASE 2: SYNTHESIS (optional)
+    # =========================================================================
+    if use_synthesis:
+        if verbose:
+            print(f"\nStep 3: Running synthesis agent (cross-referencing all sections)...")
+
+        try:
+            synthesis = synthesize_memo(
+                client=client,
+                memo=memo,
+                model=model,
+                verbose=verbose,
+            )
+            memo = apply_synthesis(memo, synthesis, verbose=verbose)
+        except Exception as e:
+            if verbose:
+                print(f"  [WARN] Synthesis failed (memo still usable without it): {e}")
+            # Memo is still complete from Phase 1 — synthesis is best-effort
+
+    if verbose:
+        print(f"\n{'='*60}")
+        print(f"Memo extraction complete!")
+        print(f"{'='*60}")
+
+    return memo
+
+
+
+def _strip_citations(text: str) -> str:
+    """Remove inline citation markers from text.
+
+    Strips patterns like (diligence research, Rhoic_Market analysis.docx, pg. 2)
+    including semicolon-separated multi-citations. Cleans up any double spaces left behind.
+    """
+    # Match citation blocks: (category, doc.ext, pg. N) or multi-citations with semicolons
+    citation_block = re.compile(r'\s*\([^)]*\.\w+[^)]*\)')
+    cleaned = citation_block.sub('', text)
+    # Clean up double spaces and trailing/leading whitespace
+    cleaned = re.sub(r'  +', ' ', cleaned).strip()
+    # Clean up orphaned punctuation like ". ." from removed citations at end of sentences
+    cleaned = re.sub(r'\.\s*\.', '.', cleaned)
+    return cleaned
+
+
+def format_memo_markdown(memo: InvestmentMemo) -> str:
+    """Format the memo as readable markdown."""
+
+    # Strip citations from executive summary fields
+    es = memo.executive_summary
+    es_one_liner = _strip_citations(es.one_liner)
+    es_problem = _strip_citations(es.problem_and_urgency)
+    es_insight = _strip_citations(es.unique_insight)
+    es_why_now = _strip_citations(es.why_now)
+    es_traction = _strip_citations(es.traction_summary)
+    ms = es.five_ms
+    ms_mgmt = _strip_citations(ms.management_team)
+    ms_market = _strip_citations(ms.market_size)
+    ms_model = _strip_citations(ms.model)
+    ms_momentum = _strip_citations(ms.momentum)
+    ms_moat = _strip_citations(ms.moat)
+
+    md = f"""# Investment Memo: {memo.company_name}
+
+**Prepared:** {memo.date_prepared}
+**Sector:** {memo.sector}
+**Stage:** {memo.stage}
+**Prepared by:** {memo.prepared_by}
+
+---
+
+## Team Assessment
+
+**Recommendation:** _______________
+
+**Rationale:** _______________
+
+---
+
+## 1. Executive Summary
+
+**One-liner:** {es_one_liner}
+
+**Problem & Urgency:** {es_problem}
+
+**Unique Insight:** {es_insight}
+
+**Why Now:** {es_why_now}
+
+**Traction Summary:** {es_traction}
+
+### The 5 M's at a Glance
+| M | Summary |
+|---|---------|
+| Management | {ms_mgmt} |
+| Market | {ms_market} |
+| Model | {ms_model} |
+| Momentum | {ms_momentum} |
+| Moat | {ms_moat} |
+"""
+
+    # Inline citations are embedded in the text fields — no separate sources block needed
+
+    md += f"""
+---
+
+## 2. Management Team
+
+**Domain Credibility:** {memo.management_team.domain_credibility}
+
+**Startup Experience:** {memo.management_team.startup_experience}
+
+**Skill Balance:** {memo.management_team.skill_balance}
+
+**Coachability:** {memo.management_team.coachability}
+
+**Commitment Level:** {memo.management_team.commitment_level}
+
+### Founders
+"""
+
+    for founder in memo.management_team.founders:
+        md += f"- **{founder.name}** ({founder.title}): {founder.background}\n"
+
+    if memo.management_team.team_gaps:
+        md += f"\n**Team Gaps:** {', '.join(memo.management_team.team_gaps)}\n"
+
+    md += f"\n**Summary:** {memo.management_team.summary}\n"
+
+    if memo.management_team.discrepancies:
+        md += "\n#### Source Discrepancies\n"
+        for d in memo.management_team.discrepancies:
+            md += f"- {d}\n"
+
+
+    md += f"""
+---
+
+## 3. Market Opportunity
+
+**Customer Pain:** {memo.market_opportunity.customer_pain}
+
+**Ideal Customer Profile:** {memo.market_opportunity.ideal_customer_profile}
+
+**Wedge Market:** {memo.market_opportunity.wedge_market}
+
+### Market Sizing
+| Metric | Value |
+|--------|-------|
+| TAM | {memo.market_opportunity.market_sizing.tam or 'N/A'} |
+| SAM | {memo.market_opportunity.market_sizing.sam or 'N/A'} |
+| SOM | {memo.market_opportunity.market_sizing.som or 'N/A'} |
+
+**Methodology:** {memo.market_opportunity.market_sizing.sizing_methodology or 'N/A'}
+
+**Realism Check:** {memo.market_opportunity.market_sizing.realism_check or 'N/A'}
+
+**Summary:** {memo.market_opportunity.summary}
+"""
+
+    if memo.market_opportunity.discrepancies:
+        md += "\n#### Source Discrepancies\n"
+        for d in memo.market_opportunity.discrepancies:
+            md += f"- {d}\n"
+
+
+    md += f"""
+---
+
+## 4. Business Model
+
+**How They Make Money:** {memo.business_model.how_make_money}
+
+**Who Pays:** {memo.business_model.who_pays}
+
+**Revenue Type:** {memo.business_model.revenue_type.value}
+
+**Recurring vs One-time:** {memo.business_model.recurring_vs_onetime}
+
+**Gross Margin Profile:** {memo.business_model.gross_margin_profile or 'N/A'}
+
+**Summary:** {memo.business_model.summary}
+"""
+
+    if memo.business_model.discrepancies:
+        md += "\n#### Source Discrepancies\n"
+        for d in memo.business_model.discrepancies:
+            md += f"- {d}\n"
+
+
+    md += f"""
+---
+
+## 4a. Product & Technology
+
+**Product Description:** {memo.product_technology.product_description}
+
+**Technical Breakthrough:** {memo.product_technology.technical_breakthrough}
+
+**Maturity Level:** {memo.product_technology.maturity_level.value if memo.product_technology.maturity_level else 'N/A'}
+
+**Proof It Works:** {memo.product_technology.proof_it_works}
+
+**Problem Relevance:** {memo.product_technology.problem_relevance}
+
+**Manufacturability:** {memo.product_technology.manufacturability}
+
+**Summary:** {memo.product_technology.summary}
+"""
+
+    if memo.product_technology.discrepancies:
+        md += "\n#### Source Discrepancies\n"
+        for d in memo.product_technology.discrepancies:
+            md += f"- {d}\n"
+
+
+    md += f"""
+---
+
+## 4b. Go-To-Market Strategy
+
+**First Buyer:** {memo.gtm_strategy.first_buyer}
+
+**How to Get in Door:** {memo.gtm_strategy.how_get_in_door}
+
+**Channel Strategy:** {memo.gtm_strategy.channel_strategy}
+
+**Sales Cycle Length:** {memo.gtm_strategy.sales_cycle_length or 'N/A'}
+
+**Summary:** {memo.gtm_strategy.summary}
+"""
+
+    if memo.gtm_strategy.discrepancies:
+        md += "\n#### Source Discrepancies\n"
+        for d in memo.gtm_strategy.discrepancies:
+            md += f"- {d}\n"
+
+
+    md += f"""
+---
+
+## 5. Traction & Momentum
+
+**Accomplishments:** {memo.traction_momentum.accomplishments}
+
+**Customers/Pilots/Revenue:** {memo.traction_momentum.customers_pilots_revenue or 'None yet'}
+
+**Third-Party Validation:** {memo.traction_momentum.third_party_validation or 'N/A'}
+
+**Awards & Grants:** {', '.join(memo.traction_momentum.awards_grants) if memo.traction_momentum.awards_grants else 'N/A'}
+
+**Fundraising History:** {', '.join(memo.traction_momentum.fundraising_history) if memo.traction_momentum.fundraising_history else 'N/A'}
+
+**Summary:** {memo.traction_momentum.summary}
+"""
+
+    if memo.traction_momentum.discrepancies:
+        md += "\n#### Source Discrepancies\n"
+        for d in memo.traction_momentum.discrepancies:
+            md += f"- {d}\n"
+
+
+    md += f"""
+---
+
+## 5a. Competitive Landscape
+
+**How Customers Solve Today:** {memo.competitive_landscape.how_customers_solve_today}
+
+**Why Meaningfully Better:** {memo.competitive_landscape.why_meaningfully_better}
+
+**Differentiation Type:** {memo.competitive_landscape.differentiation_type}
+
+**Summary:** {memo.competitive_landscape.summary}
+"""
+
+    if memo.competitive_landscape.discrepancies:
+        md += "\n#### Source Discrepancies\n"
+        for d in memo.competitive_landscape.discrepancies:
+            md += f"- {d}\n"
+
+
+    md += f"""
+---
+
+## 6. Moat & Defensibility
+
+**What Prevents Copying:** {memo.moat_defensibility.copy_prevention}
+
+**IP vs Head Start:** {memo.moat_defensibility.ip_vs_headstart}
+
+**Switching Costs:** {memo.moat_defensibility.switching_costs or 'N/A'}
+
+**Moat Strength Trajectory:** {memo.moat_defensibility.moat_strength_trajectory}
+
+**Summary:** {memo.moat_defensibility.summary}
+"""
+
+    if memo.moat_defensibility.discrepancies:
+        md += "\n#### Source Discrepancies\n"
+        for d in memo.moat_defensibility.discrepancies:
+            md += f"- {d}\n"
+
+
+    md += f"""
+---
+
+## 7. Risks & Open Questions
+
+**What Could Kill This:** {memo.risks_open_questions.what_could_kill}
+
+**Unproven Assumptions:** {', '.join(memo.risks_open_questions.unproven_assumptions) if memo.risks_open_questions.unproven_assumptions else 'N/A'}
+
+**Execution Bottlenecks:** {', '.join(memo.risks_open_questions.execution_bottlenecks) if memo.risks_open_questions.execution_bottlenecks else 'N/A'}
+
+### Questions for Founders
+"""
+
+    if memo.risks_open_questions.questions_for_founders:
+        for q in memo.risks_open_questions.questions_for_founders:
+            md += f"- {q}\n"
+
+    md += f"""
+**Summary:** {memo.risks_open_questions.summary}
+"""
+
+
+    # Appendix
+    md += f"""
+---
+
+# Appendix
+
+"""
+
+    # I. Cross-Section Analysis
+    if memo.cross_section_issues:
+        md += f"""## I. Cross-Section Analysis
+
+*Identified by synthesis agent after comparing all specialist sections side-by-side.*
+
+"""
+        for issue in memo.cross_section_issues:
+            type_label = {"contradiction": "CONTRADICTION", "gap": "GAP", "tension": "TENSION"}.get(issue.issue_type, issue.issue_type.upper())
+            sections = " / ".join(issue.sections_involved)
+            md += f"- **[{type_label}]** ({sections}): {issue.description}\n"
+            if issue.recommendation:
+                md += f"  - *Recommendation:* {issue.recommendation}\n"
+
+    # II. Coherence Assessment
+    if memo.synthesis_notes:
+        md += f"\n## II. Coherence Assessment\n\n{memo.synthesis_notes}\n"
+
+    # III. Data Sources Used
+    md += f"\n## III. Data Sources Used\n\n"
+    unique_sources = list(dict.fromkeys(memo.data_sources_used))
+    for source in unique_sources:
+        md += f"- {source}\n"
+
+    return md
+
+
+def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
+    """
+    Format the memo as a professional Word document.
+
+    Args:
+        memo: The InvestmentMemo object
+        output_path: Path to save the .docx file
+
+    Returns:
+        Path to the saved file
+    """
+    from docx import Document
+    from docx.shared import Inches, Pt, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+
+    doc = Document()
+
+    # Set page margins to 1 inch on all sides
+    sections = doc.sections
+    for section in sections:
+        section.top_margin = Inches(1)
+        section.bottom_margin = Inches(1)
+        section.left_margin = Inches(1)
+        section.right_margin = Inches(1)
+
+    # Set up body text style
+    style = doc.styles['Normal']
+    style.font.name = 'Avenir Next LT Pro'
+    style.font.size = Pt(11)
+
+    # Set up heading styles with Avenir Next LT Pro Demi + olive green
+    from docx.oxml.ns import qn
+    OLIVE_GREEN = RGBColor(0x4F, 0x6D, 0x28)
+    CITATION_BLUE = RGBColor(0x1A, 0x55, 0x9E)
+    for i in range(4):  # Heading 1, 2, 3, and Title (0)
+        heading_style = doc.styles[f'Heading {i}'] if i > 0 else doc.styles['Title']
+        heading_style.font.name = 'Avenir Next LT Pro Demi'
+        heading_style.font.color.rgb = OLIVE_GREEN
+        # Set the font for complex scripts and East Asian text as well
+        heading_style.element.rPr.rFonts.set(qn('w:ascii'), 'Avenir Next LT Pro Demi')
+        heading_style.element.rPr.rFonts.set(qn('w:hAnsi'), 'Avenir Next LT Pro Demi')
+
+    # === TITLE ===
+    title = doc.add_heading(f'Investment Memo: {memo.company_name}', level=0)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    # Ensure title font and color are set
+    for run in title.runs:
+        run.font.name = 'Avenir Next LT Pro Demi'
+        run.font.color.rgb = OLIVE_GREEN
+
+    # === HEADER INFO ===
+    header_para = doc.add_paragraph()
+    header_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    header_para.add_run(f'Prepared: {memo.date_prepared}\n').bold = False
+    header_para.add_run(f'Sector: {memo.sector}\n')
+    header_para.add_run(f'Stage: {memo.stage}\n')
+    header_para.add_run(f'Prepared by: {memo.prepared_by}')
+
+    doc.add_paragraph()  # Spacer
+
+    # === TEAM ASSESSMENT (blank for human analysts) ===
+    ta_heading = doc.add_heading('Team Assessment', level=1)
+    for run in ta_heading.runs:
+        run.font.name = 'Avenir Next LT Pro Demi'
+
+    rec_para = doc.add_paragraph()
+    rec_para.add_run('Recommendation: ').bold = True
+    rec_para.add_run('_______________')
+
+    rat_para = doc.add_paragraph()
+    rat_para.add_run('Rationale: ').bold = True
+    rat_para.add_run('_______________')
+
+    doc.add_paragraph()  # Spacer
+
+    # === SECTION 1: EXECUTIVE SUMMARY ===
+    doc.add_heading('1. Executive Summary', level=1)
+
+    def _add_text_with_citations(paragraph, text):
+        """Add text to a paragraph, formatting inline citations.
+
+        Parses patterns like (diligence research, Rhoic_Market analysis.docx, pg. 2)
+        and renders as [diligence research, Rhoic_Market analysis.docx, pg. 2]
+        with blue underlined text and italicized document names.
+        Also handles semicolon-separated multi-citations and page ranges.
+        """
+        import re as _re
+
+        # Match full citation blocks including semicolon-separated multi-citations
+        # Handles: (cat, doc.ext, pg. 1), (cat, doc.ext), (cat, doc.ext; cat2, doc2.ext, pg. 1-2)
+        citation_block_pattern = _re.compile(
+            r'\(([^)]*\.\w+[^)]*)\)'
+        )
+        # Individual citation within a block (split by semicolons)
+        single_citation_pattern = _re.compile(
+            r'([^,;]+),\s*([^,;]+\.\w+)(?:,\s*(pg\.\s*[\d][\d\-]*))?'
+        )
+
+        last_end = 0
+        for block_match in citation_block_pattern.finditer(text):
+            inner = block_match.group(1)
+            # Verify this looks like a citation (has at least one comma + file extension)
+            if not single_citation_pattern.search(inner):
+                continue
+
+            # Add text before this citation block
+            if block_match.start() > last_end:
+                paragraph.add_run(text[last_end:block_match.start()])
+
+            # Opening bracket - blue underlined
+            run = paragraph.add_run('[')
+            run.font.color.rgb = CITATION_BLUE
+            run.underline = True
+
+            # Parse individual citations (separated by semicolons)
+            parts = [p.strip() for p in inner.split(';')]
+            for pi, part in enumerate(parts):
+                m = single_citation_pattern.match(part.strip())
+                if m:
+                    category = m.group(1).strip()
+                    doc_name = m.group(2).strip()
+                    page_ref = m.group(3)
+
+                    if pi > 0:
+                        run = paragraph.add_run('; ')
+                        run.font.color.rgb = CITATION_BLUE
+                        run.underline = True
+
+                    run = paragraph.add_run(f'{category}, ')
+                    run.font.color.rgb = CITATION_BLUE
+                    run.underline = True
+
+                    run = paragraph.add_run(doc_name)
+                    run.italic = True
+                    run.font.color.rgb = CITATION_BLUE
+                    run.underline = True
+
+                    if page_ref:
+                        run = paragraph.add_run(f', {page_ref}')
+                        run.font.color.rgb = CITATION_BLUE
+                        run.underline = True
+                else:
+                    # Fallback: render as-is
+                    if pi > 0:
+                        run = paragraph.add_run('; ')
+                        run.font.color.rgb = CITATION_BLUE
+                        run.underline = True
+                    run = paragraph.add_run(part.strip())
+                    run.font.color.rgb = CITATION_BLUE
+                    run.underline = True
+
+            # Closing bracket
+            run = paragraph.add_run(']')
+            run.font.color.rgb = CITATION_BLUE
+            run.underline = True
+
+            last_end = block_match.end()
+
+        # Add remaining text after last citation
+        if last_end < len(text):
+            paragraph.add_run(text[last_end:])
+
+    def add_labeled_para(label, text):
+        p = doc.add_paragraph()
+        p.add_run(f'{label}: ').bold = True
+        text_str = str(text) if text else 'N/A'
+        _add_text_with_citations(p, text_str)
+
+    def add_discrepancies(discrepancies_list):
+        if discrepancies_list:
+            heading = doc.add_heading('Source Discrepancies', level=3)
+            for run in heading.runs:
+                run.font.color.rgb = RGBColor(0xCC, 0x00, 0x00)  # Red
+            for d in discrepancies_list:
+                p = doc.add_paragraph(style='List Bullet')
+                _add_text_with_citations(p, d)
+
+    # Executive summary: strip citations for a clean, concise overview
+    add_labeled_para('One-liner', _strip_citations(memo.executive_summary.one_liner))
+    add_labeled_para('Problem & Urgency', _strip_citations(memo.executive_summary.problem_and_urgency))
+    add_labeled_para('Unique Insight', _strip_citations(memo.executive_summary.unique_insight))
+    add_labeled_para('Why Now', _strip_citations(memo.executive_summary.why_now))
+    add_labeled_para('Traction Summary', _strip_citations(memo.executive_summary.traction_summary))
+
+    # 5 M's Table - start on new page
+    doc.add_page_break()
+    doc.add_heading("The 5 M's at a Glance", level=2)
+    table = doc.add_table(rows=6, cols=2)
+    table.style = 'Table Grid'
+
+    # Set column widths by setting width on each cell: 1.5 inches, 5 inches
+    for row in table.rows:
+        row.cells[0].width = Inches(1.5)
+        row.cells[1].width = Inches(5)
+
+    # Header row
+    hdr_cells = table.rows[0].cells
+    hdr_cells[0].text = 'M'
+    hdr_cells[1].text = 'Summary'
+    for cell in hdr_cells:
+        cell.paragraphs[0].runs[0].bold = True
+
+    five_ms = memo.executive_summary.five_ms
+    ms_data = [
+        ('Management', _strip_citations(five_ms.management_team)),
+        ('Market', _strip_citations(five_ms.market_size)),
+        ('Model', _strip_citations(five_ms.model)),
+        ('Momentum', _strip_citations(five_ms.momentum)),
+        ('Moat', _strip_citations(five_ms.moat)),
+    ]
+    for i, (m_name, m_value) in enumerate(ms_data, start=1):
+        table.rows[i].cells[0].text = m_name
+        table.rows[i].cells[1].text = str(m_value) if m_value else 'N/A'
+
+    # Inline citations are embedded in the text fields — no separate sources block needed
+
+    # === SECTION 2: MANAGEMENT TEAM ===
+    doc.add_heading('2. Management Team', level=1)
+
+    add_labeled_para('Domain Credibility', memo.management_team.domain_credibility)
+    add_labeled_para('Startup Experience', memo.management_team.startup_experience)
+    add_labeled_para('Skill Balance', memo.management_team.skill_balance)
+    add_labeled_para('Coachability', memo.management_team.coachability)
+    add_labeled_para('Commitment Level', memo.management_team.commitment_level)
+
+    doc.add_heading('Founders', level=2)
+    for founder in memo.management_team.founders:
+        p = doc.add_paragraph(style='List Bullet')
+        p.add_run(f'{founder.name}').bold = True
+        p.add_run(f' ({founder.title}): {founder.background}')
+
+    if memo.management_team.team_gaps:
+        add_labeled_para('Team Gaps', ', '.join(memo.management_team.team_gaps))
+
+    add_labeled_para('Summary', memo.management_team.summary)
+    add_discrepancies(memo.management_team.discrepancies)
+
+    # === SECTION 3: MARKET OPPORTUNITY ===
+    doc.add_heading('3. Market Opportunity', level=1)
+
+    add_labeled_para('Customer Pain', memo.market_opportunity.customer_pain)
+    add_labeled_para('Ideal Customer Profile', memo.market_opportunity.ideal_customer_profile)
+    add_labeled_para('Wedge Market', memo.market_opportunity.wedge_market)
+
+    # Market Sizing Table
+    doc.add_heading('Market Sizing', level=2)
+    mkt_table = doc.add_table(rows=4, cols=2)
+    mkt_table.style = 'Table Grid'
+
+    mkt_hdr = mkt_table.rows[0].cells
+    mkt_hdr[0].text = 'Metric'
+    mkt_hdr[1].text = 'Value'
+    for cell in mkt_hdr:
+        cell.paragraphs[0].runs[0].bold = True
+
+    # Set first column to 1 inch wide
+    for row in mkt_table.rows:
+        row.cells[0].width = Inches(1)
+
+    sizing = memo.market_opportunity.market_sizing
+    mkt_data = [
+        ('TAM', sizing.tam),
+        ('SAM', sizing.sam),
+        ('SOM', sizing.som),
+    ]
+    for i, (metric, value) in enumerate(mkt_data, start=1):
+        mkt_table.rows[i].cells[0].text = metric
+        mkt_table.rows[i].cells[1].text = str(value) if value else 'N/A'
+
+    # Add a blank line between the table and the Methodology paragraph
+    doc.add_paragraph()
+    add_labeled_para('Methodology', sizing.sizing_methodology)
+    add_labeled_para('Realism Check', sizing.realism_check)
+    add_labeled_para('Summary', memo.market_opportunity.summary)
+    add_discrepancies(memo.market_opportunity.discrepancies)
+
+    # === SECTION 4: BUSINESS MODEL ===
+    doc.add_heading('4. Business Model', level=1)
+
+    add_labeled_para('How They Make Money', memo.business_model.how_make_money)
+    add_labeled_para('Who Pays', memo.business_model.who_pays)
+    add_labeled_para('Revenue Type', memo.business_model.revenue_type.value)
+    add_labeled_para('Recurring vs One-time', memo.business_model.recurring_vs_onetime)
+    add_labeled_para('Gross Margin Profile', memo.business_model.gross_margin_profile)
+    add_labeled_para('Summary', memo.business_model.summary)
+    add_discrepancies(memo.business_model.discrepancies)
+
+    # === SECTION 4a: PRODUCT & TECHNOLOGY ===
+    doc.add_heading('4a. Product & Technology', level=1)
+
+    add_labeled_para('Product Description', memo.product_technology.product_description)
+    add_labeled_para('Technical Breakthrough', memo.product_technology.technical_breakthrough)
+    maturity = memo.product_technology.maturity_level.value if memo.product_technology.maturity_level else 'N/A'
+    add_labeled_para('Maturity Level', maturity)
+    add_labeled_para('Proof It Works', memo.product_technology.proof_it_works)
+    add_labeled_para('Problem Relevance', memo.product_technology.problem_relevance)
+    add_labeled_para('Manufacturability', memo.product_technology.manufacturability)
+    add_labeled_para('Summary', memo.product_technology.summary)
+    add_discrepancies(memo.product_technology.discrepancies)
+
+    # === SECTION 4b: GO-TO-MARKET ===
+    doc.add_heading('4b. Go-To-Market Strategy', level=1)
+
+    add_labeled_para('First Buyer', memo.gtm_strategy.first_buyer)
+    add_labeled_para('How to Get in Door', memo.gtm_strategy.how_get_in_door)
+    add_labeled_para('Channel Strategy', memo.gtm_strategy.channel_strategy)
+    add_labeled_para('Sales Cycle Length', memo.gtm_strategy.sales_cycle_length)
+    add_labeled_para('Summary', memo.gtm_strategy.summary)
+    add_discrepancies(memo.gtm_strategy.discrepancies)
+
+    # === SECTION 5: TRACTION & MOMENTUM ===
+    doc.add_heading('5. Traction & Momentum', level=1)
+
+    add_labeled_para('Accomplishments', memo.traction_momentum.accomplishments)
+    add_labeled_para('Customers/Pilots/Revenue', memo.traction_momentum.customers_pilots_revenue or 'None yet')
+    add_labeled_para('Third-Party Validation', memo.traction_momentum.third_party_validation)
+
+    if memo.traction_momentum.awards_grants:
+        add_labeled_para('Awards & Grants', ', '.join(memo.traction_momentum.awards_grants))
+
+    if memo.traction_momentum.fundraising_history:
+        add_labeled_para('Fundraising History', ', '.join(memo.traction_momentum.fundraising_history))
+
+    add_labeled_para('Summary', memo.traction_momentum.summary)
+    add_discrepancies(memo.traction_momentum.discrepancies)
+
+    # === SECTION 5a: COMPETITIVE LANDSCAPE ===
+    doc.add_heading('5a. Competitive Landscape', level=1)
+
+    add_labeled_para('How Customers Solve Today', memo.competitive_landscape.how_customers_solve_today)
+    add_labeled_para('Why Meaningfully Better', memo.competitive_landscape.why_meaningfully_better)
+    add_labeled_para('Differentiation Type', memo.competitive_landscape.differentiation_type)
+    add_labeled_para('Summary', memo.competitive_landscape.summary)
+    add_discrepancies(memo.competitive_landscape.discrepancies)
+
+    # === SECTION 6: MOAT & DEFENSIBILITY ===
+    doc.add_heading('6. Moat & Defensibility', level=1)
+
+    add_labeled_para('What Prevents Copying', memo.moat_defensibility.copy_prevention)
+    add_labeled_para('IP vs Head Start', memo.moat_defensibility.ip_vs_headstart)
+    add_labeled_para('Switching Costs', memo.moat_defensibility.switching_costs)
+    add_labeled_para('Moat Strength Trajectory', memo.moat_defensibility.moat_strength_trajectory)
+    add_labeled_para('Summary', memo.moat_defensibility.summary)
+    add_discrepancies(memo.moat_defensibility.discrepancies)
+
+    # === SECTION 7: RISKS & OPEN QUESTIONS ===
+    doc.add_heading('7. Risks & Open Questions', level=1)
+
+    add_labeled_para('What Could Kill This', memo.risks_open_questions.what_could_kill)
+
+    if memo.risks_open_questions.unproven_assumptions:
+        add_labeled_para('Unproven Assumptions', ', '.join(memo.risks_open_questions.unproven_assumptions))
+
+    if memo.risks_open_questions.execution_bottlenecks:
+        add_labeled_para('Execution Bottlenecks', ', '.join(memo.risks_open_questions.execution_bottlenecks))
+
+    if memo.risks_open_questions.questions_for_founders:
+        doc.add_heading('Questions for Founders', level=2)
+        for q in memo.risks_open_questions.questions_for_founders:
+            doc.add_paragraph(q, style='List Bullet')
+
+    add_labeled_para('Summary', memo.risks_open_questions.summary)
+
+    # === APPENDIX ===
+    doc.add_page_break()
+    appendix_heading = doc.add_paragraph()
+    run = appendix_heading.add_run('Appendix')
+    run.font.size = Pt(18)
+    run.font.color.rgb = OLIVE_GREEN
+    run.bold = True
+
+    # --- I. Cross-Section Analysis ---
+    if memo.cross_section_issues:
+        doc.add_heading('I. Cross-Section Analysis', level=1)
+        p = doc.add_paragraph()
+        run = p.add_run('Identified by synthesis agent after comparing all specialist sections side-by-side.')
+        run.italic = True
+
+        for issue in memo.cross_section_issues:
+            type_label = {"contradiction": "CONTRADICTION", "gap": "GAP", "tension": "TENSION"}.get(issue.issue_type, issue.issue_type.upper())
+            sections = " / ".join(issue.sections_involved)
+
+            p = doc.add_paragraph(style='List Bullet')
+            p.add_run(f'[{type_label}] ').bold = True
+            p.add_run(f'({sections}): {issue.description}')
+
+            if issue.recommendation:
+                rec_p = doc.add_paragraph()
+                rec_p.paragraph_format.left_indent = Inches(0.5)
+                run = rec_p.add_run(f'Recommendation: {issue.recommendation}')
+                run.italic = True
+
+    # --- II. Coherence Assessment ---
+    if memo.synthesis_notes:
+        doc.add_page_break()
+        doc.add_heading('II. Coherence Assessment', level=1)
+        doc.add_paragraph(memo.synthesis_notes)
+
+    # --- III. Data Sources Used ---
+    doc.add_page_break()
+    doc.add_heading('III. Data Sources Used', level=1)
+    unique_sources = list(dict.fromkeys(memo.data_sources_used))  # Remove duplicates, keep order
+    for source in unique_sources:
+        doc.add_paragraph(source, style='List Bullet')
+
+    # Save the document
+    doc.save(output_path)
+    return output_path
+
+
+# =============================================================================
+# CLI
+# =============================================================================
+
+def convert_json_to_docx(json_path: str, output_path: str = None) -> str:
+    """
+    Convert an existing JSON memo file to Word document.
+
+    Args:
+        json_path: Path to the JSON memo file
+        output_path: Optional output path (defaults to same name with .docx)
+
+    Returns:
+        Path to the saved Word document
+    """
+    with open(json_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    memo = InvestmentMemo(**data)
+
+    if output_path is None:
+        output_path = json_path.replace('.json', '.docx')
+
+    return format_memo_docx(memo, output_path)
+
+
+if __name__ == "__main__":
+    import sys
+
+    # Check for convert mode
+    if len(sys.argv) >= 2 and sys.argv[1] == "--convert":
+        if len(sys.argv) < 3:
+            print("Usage: python extract_memo.py --convert <json_path> [output_path]")
+            print()
+            print("Example:")
+            print("  python extract_memo.py --convert rhoic_memo.json")
+            print("  python extract_memo.py --convert rhoic_memo.json output.docx")
+            sys.exit(1)
+
+        json_path = sys.argv[2]
+        if len(sys.argv) > 3:
+            output_path = sys.argv[3]
+        else:
+            output_dir = Path(__file__).parent / "TEST MEMOS"
+            output_dir.mkdir(exist_ok=True)
+            output_path = str(output_dir / Path(json_path).with_suffix(".docx").name)
+
+        print(f"Converting {json_path} to Word document...")
+        result_path = convert_json_to_docx(json_path, output_path)
+        print(f"Word document saved to: {result_path}")
+
+        sys.exit(0)
+
+    if len(sys.argv) < 3:
+        print("Usage: python extract_memo.py <dataroom_path> <company_name>")
+        print("       python extract_memo.py --convert <json_path> [output_path]")
+        print()
+        print("Examples:")
+        print("  python extract_memo.py data/test_company Rhoic")
+        print("  python extract_memo.py --convert rhoic_memo.json")
+        sys.exit(1)
+
+    dataroom_path = sys.argv[1]
+    company_name = sys.argv[2]
+
+    # Check for API key
+    if not os.getenv("OPENAI_API_KEY"):
+        print("ERROR: OPENAI_API_KEY not set")
+        print("Set it with: export OPENAI_API_KEY='your-key'")
+        sys.exit(1)
+
+    # Extract memo
+    memo = extract_full_memo(dataroom_path, company_name)
+
+    # Output directory
+    output_dir = Path(__file__).parent / "TEST MEMOS"
+    output_dir.mkdir(exist_ok=True)
+
+    # Save as JSON
+    json_path = output_dir / f"{company_name.lower()}_memo.json"
+    with open(json_path, "w", encoding="utf-8") as f:
+        f.write(memo.model_dump_json(indent=2))
+    print(f"\nJSON saved to: {json_path}")
+
+    # Save as Markdown
+    md_path = output_dir / f"{company_name.lower()}_memo.md"
+    with open(md_path, "w", encoding="utf-8") as f:
+        f.write(format_memo_markdown(memo))
+    print(f"Markdown saved to: {md_path}")
+
+    # Save as Word document
+    docx_path = output_dir / f"{company_name.lower()}_memo.docx"
+    format_memo_docx(memo, str(docx_path))
+    print(f"Word document saved to: {docx_path}")

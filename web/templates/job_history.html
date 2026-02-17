@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block title %}History - VC Diligence Agent{% endblock %}
+
+{% block content %}
+<div class="page-container">
+    <div class="page-header">
+        <h1>Job History</h1>
+    </div>
+
+    {% if jobs %}
+    <table class="jobs-table">
+        <thead>
+            <tr>
+                <th>Company</th>
+                <th>Status</th>
+                <th>Model</th>
+                <th>Files</th>
+                <th>Created</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for job in jobs %}
+            <tr>
+                <td><a href="/jobs/{{ job.id }}">{{ job.company_name }}</a></td>
+                <td><span class="badge badge-{{ job.status }}">{{ job.status | capitalize }}</span></td>
+                <td>{{ job.model }}</td>
+                <td>{{ job.file_count }}</td>
+                <td>{{ job.created_at }}</td>
+                <td>
+                    {% if job.status == 'completed' %}
+                    <a href="/api/jobs/{{ job.id }}/download/docx" class="btn btn-small">Download</a>
+                    {% elif job.status in ('pending', 'processing') %}
+                    <a href="/jobs/{{ job.id }}" class="btn btn-small">View</a>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <div class="empty-state">
+        <p>No jobs yet.</p>
+        <a href="/" class="btn btn-primary">Generate your first memo</a>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}VC Diligence Agent{% endblock %}</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    {% block nav %}
+    <nav>
+        <div class="nav-brand">VC Diligence Agent</div>
+        <div class="nav-links">
+            <a href="/">New Memo</a>
+            <a href="/history">History</a>
+            <form action="/api/auth/logout" method="post" class="nav-logout">
+                <button type="submit">Logout</button>
+            </form>
+        </div>
+    </nav>
+    {% endblock %}
+    <main>
+        {% block content %}{% endblock %}
+    </main>
+    {% block scripts %}{% endblock %}
+</body>
+</html>

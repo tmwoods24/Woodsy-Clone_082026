@@ -1,0 +1,253 @@
+import json
+import uuid
+import tempfile
+from pathlib import Path
+from typing import List
+
+from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
+from fastapi.responses import JSONResponse, FileResponse
+
+from web.auth import hash_password, verify_password, create_session_token, is_authenticated
+from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR
+from web.database import create_job, get_job, list_jobs, create_user, get_user, use_invite_code, create_invite_code
+from web.jobs import start_job
+
+router = APIRouter()
+
+UPLOAD_BASE = Path(tempfile.gettempdir()) / "vc_diligence"
+
+
+# --- Auth ---
+
+@router.post("/auth/signup")
+async def signup(request: Request):
+    body = await request.json()
+    email = body.get("email", "").strip().lower()
+    password = body.get("password", "")
+    name = body.get("name", "").strip()
+    invite_code = body.get("invite_code", "").strip()
+
+    if not email or not password:
+        return JSONResponse({"error": "Email and password are required"}, status_code=400)
+    if len(password) < 8:
+        return JSONResponse({"error": "Password must be at least 8 characters"}, status_code=400)
+    if not invite_code:
+        return JSONResponse({"error": "Invite code is required"}, status_code=400)
+
+    existing = await get_user(email)
+    if existing:
+        return JSONResponse({"error": "An account with this email already exists"}, status_code=409)
+
+    code_valid = await use_invite_code(invite_code, email)
+    if not code_valid:
+        return JSONResponse({"error": "Invalid or already used invite code"}, status_code=400)
+
+    await create_user(email, hash_password(password), name or None)
+
+    token = create_session_token(email)
+    response = JSONResponse({"status": "ok", "email": email})
+    response.set_cookie("session", token, httponly=True, samesite="lax", max_age=86400)
+    return response
+
+
+@router.post("/auth/login")
+async def login(request: Request):
+    body = await request.json()
+    email = body.get("email", "").strip().lower()
+    password = body.get("password", "")
+
+    if not email or not password:
+        return JSONResponse({"error": "Email and password are required"}, status_code=400)
+
+    user = await get_user(email)
+    if not user or not verify_password(password, user["password_hash"]):
+        return JSONResponse({"error": "Invalid email or password"}, status_code=401)
+
+    token = create_session_token(email)
+    response = JSONResponse({"status": "ok", "email": email})
+    response.set_cookie("session", token, httponly=True, samesite="lax", max_age=86400)
+    return response
+
+
+@router.post("/auth/logout")
+async def logout():
+    response = JSONResponse({"status": "ok"})
+    response.delete_cookie("session")
+    return response
+
+
+# --- Jobs ---
+
+VALID_CATEGORIES = {
+    "diligence_research", "third_party", "customer_references",
+    "company_materials", "web_research",
+}
+
+
+@router.post("/jobs")
+async def create_extraction_job(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    form = await request.form()
+    company_name = form.get("company_name", "").strip()
+    model = form.get("model", "claude-sonnet-4-5-20250929")
+
+    if not company_name:
+        raise HTTPException(status_code=400, detail="Company name is required")
+
+    # Collect files and their categories (sent as parallel arrays from JS)
+    files = form.getlist("files")
+    categories = form.getlist("categories")
+
+    if not files:
+        raise HTTPException(status_code=400, detail="At least one file is required")
+
+    # Validate file extensions
+    filenames = []
+    for f in files:
+        ext = Path(f.filename).suffix.lower()
+        if ext not in ALLOWED_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported file type: {f.filename}. Allowed: {', '.join(ALLOWED_EXTENSIONS)}"
+            )
+        filenames.append(f.filename)
+
+    # Create job
+    job_id = uuid.uuid4().hex[:12]
+    dataroom_path = UPLOAD_BASE / job_id / "dataroom"
+    output_dir = OUTPUT_DIR / job_id
+
+    # Save files into category subfolders so ingest_dataroom() auto-detects source priority
+    for i, f in enumerate(files):
+        cat = categories[i] if i < len(categories) else "company_materials"
+        if cat not in VALID_CATEGORIES:
+            cat = "company_materials"
+        cat_dir = dataroom_path / cat
+        cat_dir.mkdir(parents=True, exist_ok=True)
+
+        dest = cat_dir / f.filename
+        content = await f.read()
+        with open(dest, "wb") as out:
+            out.write(content)
+
+    await create_job(job_id, company_name, model, filenames, str(dataroom_path), str(output_dir))
+
+    # Launch background extraction
+    start_job(job_id, str(dataroom_path), company_name, model, str(output_dir))
+
+    return JSONResponse({"job_id": job_id, "status": "pending"})
+
+
+@router.get("/jobs")
+async def api_list_jobs(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    jobs = await list_jobs()
+    return JSONResponse(jobs)
+
+
+@router.get("/jobs/{job_id}")
+async def api_get_job(request: Request, job_id: str):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    job = await get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return JSONResponse(job)
+
+
+@router.get("/jobs/{job_id}/download/{fmt}")
+async def download_result(request: Request, job_id: str, fmt: str):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    job = await get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job["status"] != "completed":
+        raise HTTPException(status_code=400, detail="Job not completed yet")
+
+    output_dir = Path(job["output_dir"])
+    name = job["company_name"].lower().replace(" ", "_")
+
+    ext_map = {"docx": ".docx", "json": ".json", "md": ".md"}
+    if fmt not in ext_map:
+        raise HTTPException(status_code=400, detail=f"Invalid format. Use: {', '.join(ext_map)}")
+
+    file_path = output_dir / f"{name}_memo{ext_map[fmt]}"
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Output file not found")
+
+    media_types = {
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "json": "application/json",
+        "md": "text/markdown",
+    }
+
+    return FileResponse(
+        path=str(file_path),
+        filename=file_path.name,
+        media_type=media_types[fmt],
+    )
+
+
+# --- Email ---
+
+@router.post("/jobs/{job_id}/email")
+async def email_memo_summary(request: Request, job_id: str):
+    """Send an LLM-generated email summary with the .docx memo attached."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    body = await request.json()
+    recipients_raw = body.get("recipients", "")
+
+    # Accept comma-separated string or list
+    if isinstance(recipients_raw, str):
+        recipients = [e.strip() for e in recipients_raw.split(",") if e.strip()]
+    else:
+        recipients = [e.strip() for e in recipients_raw if e.strip()]
+
+    if not recipients:
+        raise HTTPException(status_code=400, detail="At least one recipient email is required")
+
+    job = await get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job["status"] != "completed":
+        raise HTTPException(status_code=400, detail="Job not completed yet")
+
+    output_dir = Path(job["output_dir"])
+    name = job["company_name"].lower().replace(" ", "_")
+
+    # Load memo JSON
+    json_path = output_dir / f"{name}_memo.json"
+    if not json_path.exists():
+        raise HTTPException(status_code=404, detail="Memo JSON not found")
+
+    memo_json = json_path.read_text(encoding="utf-8")
+
+    # Path to .docx attachment
+    docx_path = output_dir / f"{name}_memo.docx"
+    if not docx_path.exists():
+        raise HTTPException(status_code=404, detail="Memo DOCX not found")
+
+    # Send email (imported here to keep the feature isolated)
+    from web.email_service import send_memo_email
+
+    try:
+        result = send_memo_email(
+            recipients=recipients,
+            company_name=job["company_name"],
+            memo_json=memo_json,
+            docx_path=str(docx_path),
+        )
+    except Exception as e:
+        return JSONResponse({"status": "error", "detail": str(e)}, status_code=500)
+
+    if result["status"] == "error":
+        return JSONResponse({"status": "error", "detail": result["error"]}, status_code=500)
+
+    return JSONResponse({"status": "sent", "recipients": recipients})

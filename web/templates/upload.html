@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+
+{% block title %}New Memo - VC Diligence Agent{% endblock %}
+
+{% block content %}
+<div class="page-container">
+    <div class="page-header">
+        <h1>Generate Investment Memo</h1>
+        <p>Upload your dataroom files into the appropriate categories below. The agent prioritizes sources in order from top to bottom.</p>
+    </div>
+
+    <form action="/api/jobs" method="post" enctype="multipart/form-data" id="upload-form">
+        <div class="form-card">
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="company_name">Company Name</label>
+                    <input type="text" id="company_name" name="company_name" placeholder="e.g. Acme Corp" required>
+                </div>
+                <div class="form-group">
+                    <label for="model">Model</label>
+                    <select id="model" name="model">
+                        <option value="claude-sonnet-4-5-20250929" selected>Claude Sonnet 4.5 (Recommended)</option>
+                        <option value="gpt-4o-mini">GPT-4o Mini</option>
+                        <option value="gpt-4o">GPT-4o (requires API access)</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <div class="category-sections">
+            <div class="category-section" data-category="diligence_research">
+                <div class="category-header priority-1">
+                    <div class="priority-badge">P1</div>
+                    <div>
+                        <h3>Diligence Research</h3>
+                        <p>Internal team notes, research memos, due diligence findings</p>
+                    </div>
+                </div>
+                <div class="upload-zone compact" data-category="diligence_research">
+                    <p>Drop files here or <span class="upload-browse">browse</span></p>
+                    <input type="file" name="files_diligence_research" multiple accept=".pdf,.pptx,.ppt,.docx,.doc,.txt,.md" style="display:none;">
+                </div>
+                <div class="file-list" data-category="diligence_research"></div>
+            </div>
+
+            <div class="category-section" data-category="third_party">
+                <div class="category-header priority-2">
+                    <div class="priority-badge">P2</div>
+                    <div>
+                        <h3>Third Party Reports</h3>
+                        <p>Market research, analyst reports, industry publications</p>
+                    </div>
+                </div>
+                <div class="upload-zone compact" data-category="third_party">
+                    <p>Drop files here or <span class="upload-browse">browse</span></p>
+                    <input type="file" name="files_third_party" multiple accept=".pdf,.pptx,.ppt,.docx,.doc,.txt,.md" style="display:none;">
+                </div>
+                <div class="file-list" data-category="third_party"></div>
+            </div>
+
+            <div class="category-section" data-category="customer_references">
+                <div class="category-header priority-3">
+                    <div class="priority-badge">P3</div>
+                    <div>
+                        <h3>Customer References</h3>
+                        <p>Customer interviews, testimonials, reference calls</p>
+                    </div>
+                </div>
+                <div class="upload-zone compact" data-category="customer_references">
+                    <p>Drop files here or <span class="upload-browse">browse</span></p>
+                    <input type="file" name="files_customer_references" multiple accept=".pdf,.pptx,.ppt,.docx,.doc,.txt,.md" style="display:none;">
+                </div>
+                <div class="file-list" data-category="customer_references"></div>
+            </div>
+
+            <div class="category-section" data-category="company_materials">
+                <div class="category-header priority-4">
+                    <div class="priority-badge">P4</div>
+                    <div>
+                        <h3>Company Materials</h3>
+                        <p>Pitch decks, financials, data room documents from the company</p>
+                    </div>
+                </div>
+                <div class="upload-zone compact" data-category="company_materials">
+                    <p>Drop files here or <span class="upload-browse">browse</span></p>
+                    <input type="file" name="files_company_materials" multiple accept=".pdf,.pptx,.ppt,.docx,.doc,.txt,.md" style="display:none;">
+                </div>
+                <div class="file-list" data-category="company_materials"></div>
+            </div>
+
+            <div class="category-section" data-category="web_research">
+                <div class="category-header priority-5">
+                    <div class="priority-badge">P5</div>
+                    <div>
+                        <h3>Web Research</h3>
+                        <p>News articles, blog posts, web-scraped content</p>
+                    </div>
+                </div>
+                <div class="upload-zone compact" data-category="web_research">
+                    <p>Drop files here or <span class="upload-browse">browse</span></p>
+                    <input type="file" name="files_web_research" multiple accept=".pdf,.pptx,.ppt,.docx,.doc,.txt,.md" style="display:none;">
+                </div>
+                <div class="file-list" data-category="web_research"></div>
+            </div>
+        </div>
+
+        <div class="upload-hint-global">Supported file types: PDF, PPTX, DOCX, TXT, MD</div>
+
+        <button type="submit" class="btn btn-primary btn-full" id="submit-btn" disabled>
+            Generate Memo
+        </button>
+    </form>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/app.js"></script>
+<script>initUploadPage();</script>
+{% endblock %}
