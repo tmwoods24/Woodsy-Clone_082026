@@ -102,7 +102,17 @@ async def create_extraction_job(request: Request):
 
     form = await request.form()
     company_name = form.get("company_name", "").strip()
-    model = form.get("model", "claude-sonnet-4-5-20250929")
+    raw_model = form.get("model", "claude-sonnet-4-5-20250929")
+
+    # Map friendly model names to actual API model IDs
+    MODEL_ALIASES = {
+        "claude-4.5-sonnet": "claude-sonnet-4-5-20250929",
+        "claude-sonnet": "claude-sonnet-4-5-20250929",
+        "claude-4.5-haiku": "claude-haiku-4-5-20251001",
+        "gpt-4o": "gpt-4o",
+        "gpt-4o-mini": "gpt-4o-mini",
+    }
+    model = MODEL_ALIASES.get(raw_model, raw_model)
 
     if not company_name:
         raise HTTPException(status_code=400, detail="Company name is required")
