@@ -10,6 +10,7 @@ import sys
 import json
 import re
 import time
+from enum import Enum
 from pathlib import Path
 from typing import List, Optional, Dict, Union, get_origin, get_args
 from datetime import date
@@ -840,6 +841,10 @@ def extract_full_memo(
                 data[field_name] = []
             elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
                 data[field_name] = _build_defaults(annotation)
+            elif isinstance(annotation, type) and issubclass(annotation, Enum):
+                # Use the first enum member as a placeholder
+                members = list(annotation)
+                data[field_name] = members[0].value if members else None
             else:
                 data[field_name] = None
         return data
@@ -1055,7 +1060,7 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 
 **Who Pays:** {memo.business_model.who_pays}
 
-**Revenue Type:** {memo.business_model.revenue_type.value}
+**Revenue Type:** {memo.business_model.revenue_type.value if memo.business_model.revenue_type else 'N/A'}
 
 **Recurring vs One-time:** {memo.business_model.recurring_vs_onetime}
 
@@ -1530,7 +1535,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
 
     add_labeled_para('How They Make Money', memo.business_model.how_make_money)
     add_labeled_para('Who Pays', memo.business_model.who_pays)
-    add_labeled_para('Revenue Type', memo.business_model.revenue_type.value)
+    add_labeled_para('Revenue Type', memo.business_model.revenue_type.value if memo.business_model.revenue_type else 'N/A')
     add_labeled_para('Recurring vs One-time', memo.business_model.recurring_vs_onetime)
     add_labeled_para('Gross Margin Profile', memo.business_model.gross_margin_profile)
     add_labeled_para('Summary', memo.business_model.summary)
