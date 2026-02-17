@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse, FileResponse
 
 from web.auth import hash_password, verify_password, create_session_token, is_authenticated
-from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR
+from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY
 from web.database import create_job, get_job, list_jobs, create_user, get_user, use_invite_code, create_invite_code
 from web.jobs import start_job
 
@@ -18,6 +18,17 @@ UPLOAD_BASE = Path(tempfile.gettempdir()) / "vc_diligence"
 
 
 # --- Auth ---
+
+@router.post("/admin/invite")
+async def generate_invite(request: Request):
+    """Generate an invite code. Requires APP_SECRET_KEY as authorization."""
+    body = await request.json()
+    secret = body.get("secret", "")
+    if secret != APP_SECRET_KEY:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    code = await create_invite_code()
+    return JSONResponse({"invite_code": code})
+
 
 @router.post("/auth/signup")
 async def signup(request: Request):
