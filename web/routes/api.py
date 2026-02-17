@@ -57,7 +57,7 @@ async def signup(request: Request):
 
     token = create_session_token(email)
     response = JSONResponse({"status": "ok", "email": email})
-    response.set_cookie("session", token, httponly=True, samesite="lax", max_age=86400)
+    response.set_cookie("session", token, httponly=True, samesite="none", secure=True, max_age=86400)
     return response
 
 
@@ -76,14 +76,14 @@ async def login(request: Request):
 
     token = create_session_token(email)
     response = JSONResponse({"status": "ok", "email": email})
-    response.set_cookie("session", token, httponly=True, samesite="lax", max_age=86400)
+    response.set_cookie("session", token, httponly=True, samesite="none", secure=True, max_age=86400)
     return response
 
 
 @router.post("/auth/logout")
 async def logout():
     response = JSONResponse({"status": "ok"})
-    response.delete_cookie("session")
+    response.delete_cookie("session", samesite="none", secure=True)
     return response
 
 
