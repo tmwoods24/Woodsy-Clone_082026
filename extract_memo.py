@@ -1472,12 +1472,6 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
     if memo.synthesis_notes:
         md += f"\n## II. Coherence Assessment\n\n{memo.synthesis_notes}\n"
 
-    # III. Data Sources Used
-    md += f"\n## III. Data Sources Used\n\n"
-    unique_sources = list(dict.fromkeys(memo.data_sources_used))
-    for source in unique_sources:
-        md += f"- {source}\n"
-
     return md
 
 
@@ -1561,24 +1555,73 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
     # === SECTION 1: EXECUTIVE SUMMARY ===
     doc.add_heading('1. Executive Summary', level=1)
 
+    # --- Per-section citation tracker for superscript references ---
+    _section_refs = {}  # key: "category, filename" -> ref number
+    _section_ref_counter = [0]  # mutable counter in a list for closure access
+
+    def _reset_section_refs():
+        """Reset citation tracker for a new section."""
+        _section_refs.clear()
+        _section_ref_counter[0] = 0
+
+    def _get_ref_number(category: str, filename: str) -> int:
+        """Get or assign a reference number for a source. Reuses numbers for same source."""
+        key = f"{category}, {filename}"
+        if key not in _section_refs:
+            _section_ref_counter[0] += 1
+            _section_refs[key] = _section_ref_counter[0]
+        return _section_refs[key]
+
+    def _render_references():
+        """Render the numbered reference list at the end of a section."""
+        if not _section_refs:
+            return
+        doc.add_paragraph()  # spacer
+        p = doc.add_paragraph()
+        run = p.add_run('Sources')
+        run.bold = True
+        run.font.size = Pt(9)
+        run.font.color.rgb = RGBColor(0x66, 0x66, 0x66)
+        # Sort by ref number
+        sorted_refs = sorted(_section_refs.items(), key=lambda x: x[1])
+        for ref_label, ref_num in sorted_refs:
+            p = doc.add_paragraph()
+            p.paragraph_format.space_before = Pt(1)
+            p.paragraph_format.space_after = Pt(1)
+            # Superscript number
+            run = p.add_run(f'{ref_num}')
+            run.font.superscript = True
+            run.font.size = Pt(8)
+            run.font.color.rgb = CITATION_BLUE
+            # Reference text
+            run = p.add_run(f' {ref_label}')
+            run.font.size = Pt(9)
+            run.font.color.rgb = RGBColor(0x66, 0x66, 0x66)
+
+    def _add_superscript_ref(paragraph, ref_num):
+        """Add a blue superscript reference number to a paragraph."""
+        run = paragraph.add_run(str(ref_num))
+        run.font.superscript = True
+        run.font.color.rgb = CITATION_BLUE
+        run.font.size = Pt(8)
+        run.underline = False
+
     def _add_text_with_citations(paragraph, text):
-        """Add text to a paragraph, formatting inline citations.
+        """Add text to a paragraph, replacing inline citations with superscript numbers.
 
         Parses patterns like (diligence research, Rhoic_Market analysis.docx, pg. 2)
-        and renders as [diligence research, Rhoic_Market analysis.docx, pg. 2]
-        with blue underlined text and italicized document names.
-        Also handles semicolon-separated multi-citations and page ranges.
+        and replaces with a blue superscript reference number. Registers each unique
+        source in _section_refs for the reference list at the end of the section.
         """
         import re as _re
 
         # Match full citation blocks including semicolon-separated multi-citations
-        # Handles: (cat, doc.ext, pg. 1), (cat, doc.ext), (cat, doc.ext; cat2, doc2.ext, pg. 1-2)
         citation_block_pattern = _re.compile(
             r'\(([^)]*\.\w+[^)]*)\)'
         )
         # Individual citation within a block (split by semicolons)
         single_citation_pattern = _re.compile(
-            r'([^,;]+),\s*([^,;]+\.\w+)(?:,\s*(pg\.\s*[\d][\d\-]*))?'
+            r'([^,;]+),\s*([^,;]+\.\w+)(?:,\s*pg\.\s*[\d][\d\-]*)?'
         )
 
         last_end = 0
@@ -1588,58 +1631,38 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
             if not single_citation_pattern.search(inner):
                 continue
 
-            # Add text before this citation block
-            if block_match.start() > last_end:
-                paragraph.add_run(text[last_end:block_match.start()])
+            # Add text before this citation block (strip trailing space before superscript)
+            before_text = text[last_end:block_match.start()]
+            if before_text:
+                paragraph.add_run(before_text.rstrip(' '))
 
-            # Opening bracket - blue underlined
-            run = paragraph.add_run('[')
-            run.font.color.rgb = CITATION_BLUE
-            run.underline = True
-
-            # Parse individual citations (separated by semicolons)
+            # Parse individual citations (separated by semicolons) and collect ref numbers
             parts = [p.strip() for p in inner.split(';')]
-            for pi, part in enumerate(parts):
+            ref_nums = []
+            for part in parts:
                 m = single_citation_pattern.match(part.strip())
                 if m:
                     category = m.group(1).strip()
                     doc_name = m.group(2).strip()
-                    page_ref = m.group(3)
+                    # Capitalize category for display (e.g., "company provided" -> "Company Provided")
+                    cat_display = category.title()
+                    ref_num = _get_ref_number(cat_display, doc_name)
+                    if ref_num not in ref_nums:
+                        ref_nums.append(ref_num)
 
-                    if pi > 0:
-                        run = paragraph.add_run('; ')
-                        run.font.color.rgb = CITATION_BLUE
-                        run.underline = True
-
-                    run = paragraph.add_run(f'{category}, ')
+            # Render superscript reference numbers (e.g., ¹·² for multi-citations)
+            for i, rn in enumerate(ref_nums):
+                if i > 0:
+                    run = paragraph.add_run('\u00b7')  # middle dot separator
+                    run.font.superscript = True
+                    run.font.size = Pt(8)
                     run.font.color.rgb = CITATION_BLUE
-                    run.underline = True
-
-                    run = paragraph.add_run(doc_name)
-                    run.italic = True
-                    run.font.color.rgb = CITATION_BLUE
-                    run.underline = True
-
-                    if page_ref:
-                        run = paragraph.add_run(f', {page_ref}')
-                        run.font.color.rgb = CITATION_BLUE
-                        run.underline = True
-                else:
-                    # Fallback: render as-is
-                    if pi > 0:
-                        run = paragraph.add_run('; ')
-                        run.font.color.rgb = CITATION_BLUE
-                        run.underline = True
-                    run = paragraph.add_run(part.strip())
-                    run.font.color.rgb = CITATION_BLUE
-                    run.underline = True
-
-            # Closing bracket
-            run = paragraph.add_run(']')
-            run.font.color.rgb = CITATION_BLUE
-            run.underline = True
+                _add_superscript_ref(paragraph, rn)
 
             last_end = block_match.end()
+            # Skip any trailing space after citation block
+            if last_end < len(text) and text[last_end] == ' ':
+                last_end += 1
 
         # Add remaining text after last citation
         if last_end < len(text):
@@ -1783,6 +1806,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
 
     # === SECTION 2: MANAGEMENT TEAM ===
     try:
+        _reset_section_refs()
         doc.add_heading('2. Management Team', level=1)
         add_labeled_para('Domain Credibility', memo.management_team.domain_credibility)
         add_labeled_para('Startup Experience', memo.management_team.startup_experience)
@@ -1799,11 +1823,13 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Summary', memo.management_team.summary)
         add_discrepancies(memo.management_team.discrepancies)
         _render_external_lines(memo.management_team.summary)
+        _render_references()
     except Exception as e:
         _section_failed('2. Management Team', e)
 
     # === SECTION 3: MARKET OPPORTUNITY ===
     try:
+        _reset_section_refs()
         doc.add_heading('3. Market Opportunity', level=1)
         add_labeled_para('Customer Pain', memo.market_opportunity.customer_pain)
         add_labeled_para('Ideal Customer Profile', memo.market_opportunity.ideal_customer_profile)
@@ -1818,6 +1844,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
             cell.paragraphs[0].runs[0].bold = True
         for row in mkt_table.rows:
             row.cells[0].width = Inches(1)
+            row.cells[1].width = Inches(5.65)
         sizing = memo.market_opportunity.market_sizing
         mkt_data = [
             ('TAM', sizing.tam if hasattr(sizing, 'tam') else None),
@@ -1833,11 +1860,13 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Summary', memo.market_opportunity.summary)
         add_discrepancies(memo.market_opportunity.discrepancies)
         _render_external_lines(memo.market_opportunity.summary)
+        _render_references()
     except Exception as e:
         _section_failed('3. Market Opportunity', e)
 
     # === SECTION 4: BUSINESS MODEL ===
     try:
+        _reset_section_refs()
         doc.add_heading('4. Business Model', level=1)
         add_labeled_para('How They Make Money', memo.business_model.how_make_money)
         add_labeled_para('Who Pays', memo.business_model.who_pays)
@@ -1847,11 +1876,13 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Summary', memo.business_model.summary)
         add_discrepancies(memo.business_model.discrepancies)
         _render_external_lines(memo.business_model.summary)
+        _render_references()
     except Exception as e:
         _section_failed('4. Business Model', e)
 
     # === SECTION 4a: PRODUCT & TECHNOLOGY ===
     try:
+        _reset_section_refs()
         doc.add_heading('4a. Product & Technology', level=1)
         add_labeled_para('Product Description', memo.product_technology.product_description)
         add_labeled_para('Technical Breakthrough', memo.product_technology.technical_breakthrough)
@@ -1862,11 +1893,13 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Summary', memo.product_technology.summary)
         add_discrepancies(memo.product_technology.discrepancies)
         _render_external_lines(memo.product_technology.summary)
+        _render_references()
     except Exception as e:
         _section_failed('4a. Product & Technology', e)
 
     # === SECTION 4b: GO-TO-MARKET ===
     try:
+        _reset_section_refs()
         doc.add_heading('4b. Go-To-Market Strategy', level=1)
         add_labeled_para('First Buyer', memo.gtm_strategy.first_buyer)
         add_labeled_para('How to Get in Door', memo.gtm_strategy.how_get_in_door)
@@ -1875,11 +1908,13 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Summary', memo.gtm_strategy.summary)
         add_discrepancies(memo.gtm_strategy.discrepancies)
         _render_external_lines(memo.gtm_strategy.summary)
+        _render_references()
     except Exception as e:
         _section_failed('4b. Go-To-Market Strategy', e)
 
     # === SECTION 5: TRACTION & MOMENTUM ===
     try:
+        _reset_section_refs()
         doc.add_heading('5. Traction & Momentum', level=1)
         add_labeled_para('Accomplishments', memo.traction_momentum.accomplishments)
         add_labeled_para('Customers/Pilots/Revenue', memo.traction_momentum.customers_pilots_revenue or 'None yet')
@@ -1891,11 +1926,13 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Summary', memo.traction_momentum.summary)
         add_discrepancies(memo.traction_momentum.discrepancies)
         _render_external_lines(memo.traction_momentum.summary)
+        _render_references()
     except Exception as e:
         _section_failed('5. Traction & Momentum', e)
 
     # === SECTION 5a: COMPETITIVE LANDSCAPE ===
     try:
+        _reset_section_refs()
         doc.add_heading('5a. Competitive Landscape', level=1)
         add_labeled_para('How Customers Solve Today', memo.competitive_landscape.how_customers_solve_today)
         add_labeled_para('Why Meaningfully Better', memo.competitive_landscape.why_meaningfully_better)
@@ -1903,11 +1940,13 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Summary', memo.competitive_landscape.summary)
         add_discrepancies(memo.competitive_landscape.discrepancies)
         _render_external_lines(memo.competitive_landscape.summary)
+        _render_references()
     except Exception as e:
         _section_failed('5a. Competitive Landscape', e)
 
     # === SECTION 6: MOAT & DEFENSIBILITY ===
     try:
+        _reset_section_refs()
         doc.add_heading('6. Moat & Defensibility', level=1)
         add_labeled_para('What Prevents Copying', memo.moat_defensibility.copy_prevention)
         add_labeled_para('IP vs Head Start', memo.moat_defensibility.ip_vs_headstart)
@@ -1916,11 +1955,13 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Summary', memo.moat_defensibility.summary)
         add_discrepancies(memo.moat_defensibility.discrepancies)
         _render_external_lines(memo.moat_defensibility.summary)
+        _render_references()
     except Exception as e:
         _section_failed('6. Moat & Defensibility', e)
 
     # === SECTION 7: RISKS & OPEN QUESTIONS ===
     try:
+        _reset_section_refs()
         doc.add_heading('7. Risks & Open Questions', level=1)
         add_labeled_para('What Could Kill This', memo.risks_open_questions.what_could_kill)
         if memo.risks_open_questions.unproven_assumptions:
@@ -1932,6 +1973,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
             for q in memo.risks_open_questions.questions_for_founders:
                 doc.add_paragraph(str(q), style='List Bullet')
         add_labeled_para('Summary', memo.risks_open_questions.summary)
+        _render_references()
     except Exception as e:
         _section_failed('7. Risks & Open Questions', e)
 
@@ -1974,13 +2016,6 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         doc.add_page_break()
         doc.add_heading('II. Coherence Assessment', level=1)
         doc.add_paragraph(str(memo.synthesis_notes))
-
-    # --- III. Data Sources Used ---
-    doc.add_page_break()
-    doc.add_heading('III. Data Sources Used', level=1)
-    unique_sources = list(dict.fromkeys(memo.data_sources_used))  # Remove duplicates, keep order
-    for source in unique_sources:
-        doc.add_paragraph(source, style='List Bullet')
 
     # Save the document
     doc.save(output_path)
@@ -2054,13 +2089,16 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
         if para_text.strip():
             doc.add_paragraph(para_text.strip())
 
+    # Page break — 5 M's start on page 2
+    doc.add_page_break()
+
     # 5 M's Table
     doc.add_heading("The 5 M\u2019s at a Glance", level=2)
     table = doc.add_table(rows=6, cols=2)
     table.style = 'Table Grid'
     for row in table.rows:
-        row.cells[0].width = Inches(1.5)
-        row.cells[1].width = Inches(5)
+        row.cells[0].width = Inches(1.25)
+        row.cells[1].width = Inches(5.25)
 
     hdr = table.rows[0].cells
     hdr[0].text = 'M'
@@ -2103,11 +2141,42 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
         if para_text.strip():
             doc.add_paragraph(para_text.strip())
 
+    # Page break — Next Steps start on page 5
+    doc.add_page_break()
+
     # Next Steps
     doc.add_heading(short_form.next_steps.heading, level=1)
+    questions_rendered = 0
     for para_text in short_form.next_steps.content.split('\n\n'):
-        if para_text.strip():
-            doc.add_paragraph(para_text.strip())
+        text = para_text.strip()
+        if not text:
+            continue
+
+        # Bold "Recommended diligence steps:" label
+        lower = text.lower()
+        if lower.startswith('recommended diligence steps'):
+            p = doc.add_paragraph()
+            # Split at the colon to bold just the label
+            colon_idx = text.find(':')
+            if colon_idx >= 0:
+                run = p.add_run(text[:colon_idx + 1])
+                run.bold = True
+                remainder = text[colon_idx + 1:].strip()
+                if remainder:
+                    p.add_run(' ' + remainder)
+            else:
+                run = p.add_run(text)
+                run.bold = True
+            continue
+
+        # Count question-like lines (numbered items or bullets) and cap at 6
+        is_question = (text[0].isdigit() or text.startswith('-') or text.startswith('•'))
+        if is_question:
+            if questions_rendered >= 6:
+                continue
+            questions_rendered += 1
+
+        doc.add_paragraph(text)
 
     # Investment Signal
     doc.add_paragraph()  # Spacer
@@ -2219,6 +2288,7 @@ def format_discrepancy_tracker_docx(memo: InvestmentMemo, output_path: str) -> s
         run.italic = True
 
     # Section 2: Cross-Section Issues
+    doc.add_page_break()
     doc.add_heading('II. Cross-Section Issues', level=1)
 
     if memo.cross_section_issues:
@@ -2226,27 +2296,21 @@ def format_discrepancy_tracker_docx(memo: InvestmentMemo, output_path: str) -> s
         run = p.add_run('Identified by synthesis agent after comparing all specialist sections side-by-side.')
         run.italic = True
 
-        table = doc.add_table(rows=1, cols=4)
-        table.style = 'Table Grid'
-
-        hdr = table.rows[0].cells
-        hdr[0].text = 'Type'
-        hdr[1].text = 'Sections'
-        hdr[2].text = 'Description'
-        hdr[3].text = 'Recommendation'
-        for cell in hdr:
-            cell.paragraphs[0].runs[0].bold = True
-            cell.width = Inches(1.5)
-        hdr[0].width = Inches(1)
-
         for issue in memo.cross_section_issues:
-            row = table.add_row().cells
             issue_type = issue.issue_type if hasattr(issue, 'issue_type') else 'unknown'
-            row[0].text = str(issue_type).upper()
+            type_label = {"contradiction": "CONTRADICTION", "gap": "GAP", "tension": "TENSION"}.get(issue_type, str(issue_type).upper())
             sections_list = issue.sections_involved if hasattr(issue, 'sections_involved') else []
-            row[1].text = ' / '.join(str(s) for s in sections_list)
-            row[2].text = str(issue.description)
-            row[3].text = str(issue.recommendation) if hasattr(issue, 'recommendation') and issue.recommendation else ''
+            sections_str = " / ".join(str(s) for s in sections_list)
+
+            p = doc.add_paragraph(style='List Bullet')
+            p.add_run(f'[{type_label}] ').bold = True
+            p.add_run(f'({sections_str}): {issue.description}')
+
+            if hasattr(issue, 'recommendation') and issue.recommendation:
+                rec_p = doc.add_paragraph()
+                rec_p.paragraph_format.left_indent = Inches(0.5)
+                run = rec_p.add_run(f'Recommendation: {issue.recommendation}')
+                run.italic = True
 
         total_discrepancies += len(memo.cross_section_issues)
     else:
@@ -2255,6 +2319,7 @@ def format_discrepancy_tracker_docx(memo: InvestmentMemo, output_path: str) -> s
         run.italic = True
 
     # Section 3: Enrichment Discrepancies
+    doc.add_page_break()
     doc.add_heading('III. Enrichment Discrepancies', level=1)
 
     enrichment_discrepancy_count = 0

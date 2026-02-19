@@ -22,6 +22,25 @@ from enrichment.config import EnrichmentConfig
 from enrichment.cache import EnrichmentCache
 
 
+def _flatten_to_strings(items: list) -> list[str]:
+    """Convert a list of mixed strings/dicts to flat strings.
+
+    Gemini sometimes returns structured dicts (e.g., {"institution": "MIT", "degree": "CS"})
+    instead of flat strings. This normalizes them.
+    """
+    out = []
+    for item in items:
+        if isinstance(item, str):
+            out.append(item)
+        elif isinstance(item, dict):
+            # Join non-null values into a readable string
+            parts = [str(v) for v in item.values() if v]
+            out.append(" — ".join(parts) if parts else str(item))
+        else:
+            out.append(str(item))
+    return out
+
+
 class GeminiSearchProvider(BaseEnrichmentProvider):
     """
     Uses Gemini API with Google Search Grounding for founder verification,
@@ -49,10 +68,11 @@ class GeminiSearchProvider(BaseEnrichmentProvider):
         grounding_tool = genai_types.Tool(
             google_search=genai_types.GoogleSearch()
         )
+        # Note: response_mime_type="application/json" is NOT compatible
+        # with Google Search grounding. We parse JSON from text instead.
         config = genai_types.GenerateContentConfig(
             tools=[grounding_tool],
             temperature=0.1,
-            response_mime_type="application/json",
         )
         response = self.client.models.generate_content(
             model=self.model,
@@ -125,9 +145,9 @@ Return ONLY valid JSON. Use null for unknown fields."""
             linkedin_url=result.get("linkedin_url"),
             current_title=result.get("current_title"),
             current_company=result.get("current_company"),
-            education=result.get("education", []) or [],
-            prior_companies=result.get("prior_companies", []) or [],
-            notable_achievements=result.get("notable_achievements", []) or [],
+            education=_flatten_to_strings(result.get("education", []) or []),
+            prior_companies=_flatten_to_strings(result.get("prior_companies", []) or []),
+            notable_achievements=_flatten_to_strings(result.get("notable_achievements", []) or []),
             verification_summary=result.get("verification_notes"),
         )
 
@@ -162,9 +182,9 @@ Return ONLY valid JSON. Use null for unknown fields."""
             last_round_type=result.get("last_round_type"),
             last_round_amount=result.get("last_round_amount"),
             last_round_date=result.get("last_round_date"),
-            key_investors=result.get("key_investors", []) or [],
+            key_investors=_flatten_to_strings(result.get("key_investors", []) or []),
             valuation=result.get("valuation"),
-            employee_count=result.get("employee_count"),
+            employee_count=str(result.get("employee_count", "")) if result.get("employee_count") else None,
             headquarters=result.get("headquarters"),
         )
 

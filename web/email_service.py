@@ -12,7 +12,7 @@ import os
 import json
 import base64
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from openai import OpenAI
 
@@ -89,15 +89,18 @@ def send_memo_email(
     company_name: str,
     memo_json: str,
     docx_path: str,
+    companion_paths: Optional[List[str]] = None,
 ) -> dict:
     """
-    Generate a summary and send it via Resend with the memo attached.
+    Generate a summary and send it via Resend with all memo files attached.
 
     Args:
         recipients: List of email addresses
         company_name: Company name for subject line
         memo_json: JSON string of the InvestmentMemo
-        docx_path: Path to the .docx memo file to attach
+        docx_path: Path to the main .docx memo file
+        companion_paths: Optional list of paths to companion files
+            (short form memo, discrepancy tracker, enrichment report)
 
     Returns:
         dict with "status" and "id" (Resend email ID) or "error"
@@ -125,13 +128,23 @@ def send_memo_email(
 <p>-Prepared by your AI Diligence Agent</p>
 </div>"""
 
-    # Read the .docx attachment
-    docx_file = Path(docx_path)
-    if not docx_file.exists():
-        return {"status": "error", "error": f"Memo file not found: {docx_path}"}
+    # Build attachments — main memo + any companion files that exist
+    DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    attachments = []
 
-    attachment_content = docx_file.read_bytes()
-    attachment_b64 = base64.b64encode(attachment_content).decode("utf-8")
+    all_paths = [docx_path] + (companion_paths or [])
+    for file_path in all_paths:
+        f = Path(file_path)
+        if f.exists():
+            content_b64 = base64.b64encode(f.read_bytes()).decode("utf-8")
+            attachments.append({
+                "filename": f.name,
+                "content": content_b64,
+                "content_type": DOCX_MIME,
+            })
+
+    if not attachments:
+        return {"status": "error", "error": "No memo files found to attach"}
 
     # Send via Resend
     try:
@@ -140,13 +153,7 @@ def send_memo_email(
             "to": recipients,
             "subject": f"Investment Memo: {company_name} — Summary for Review",
             "html": html_body,
-            "attachments": [
-                {
-                    "filename": docx_file.name,
-                    "content": attachment_b64,
-                    "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                }
-            ],
+            "attachments": attachments,
         })
 
         return {"status": "sent", "id": email_response.get("id", "unknown")}

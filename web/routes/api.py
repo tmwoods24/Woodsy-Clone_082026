@@ -263,6 +263,13 @@ async def email_memo_summary(request: Request, job_id: str):
     if not docx_path.exists():
         raise HTTPException(status_code=404, detail="Memo DOCX not found")
 
+    # Companion files (attached if they exist)
+    companion_paths = [
+        str(output_dir / f"{name}_short_memo.docx"),
+        str(output_dir / f"{name}_discrepancies.docx"),
+        str(output_dir / f"{name}_enrichment.docx"),
+    ]
+
     # Send email (imported here to keep the feature isolated)
     from web.email_service import send_memo_email
 
@@ -272,6 +279,7 @@ async def email_memo_summary(request: Request, job_id: str):
             company_name=job["company_name"],
             memo_json=memo_json,
             docx_path=str(docx_path),
+            companion_paths=companion_paths,
         )
     except Exception as e:
         return JSONResponse({"status": "error", "detail": str(e)}, status_code=500)
