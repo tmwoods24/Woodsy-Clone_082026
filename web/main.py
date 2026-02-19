@@ -25,6 +25,8 @@ app.add_middleware(
         "https://id-preview--fd70892c-d992-442f-9744-d8b90e67828a.lovable.app",
         "https://fd70892c-d992-442f-9744-d8b90e67828a.lovableproject.com",
         "https://woodsyai.lovable.app",
+        "https://woodsyai.com",
+        "https://www.woodsyai.com",
     ] + EXTRA_CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
