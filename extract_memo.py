@@ -1019,7 +1019,13 @@ def extract_full_memo(
             print(f"\nStep 2.5: Running real-time enrichment (external data validation)...")
 
         try:
-            config = enrichment_config or DEFAULT_ENRICHMENT_CONFIG
+            # Create a fresh config to ensure env vars are read at call time
+            # (the DEFAULT_ENRICHMENT_CONFIG singleton may have been created
+            # before load_dotenv() ran if enrichment.config was imported early)
+            config = enrichment_config or EnrichmentConfig()
+            if verbose:
+                has_key = bool(config.gemini_api_key)
+                print(f"  [ENRICH] Gemini API key present: {has_key}")
             enrichment_mgr = EnrichmentManager(config=config)
 
             # Log provider init errors
