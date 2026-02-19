@@ -638,12 +638,91 @@ def apply_synthesis(memo: InvestmentMemo, synthesis: SynthesisOutput, verbose: b
             if q not in existing:
                 memo.risks_open_questions.questions_for_founders.append(q)
 
+    # Hard cap: max 15 actual questions (topic headers don't count toward cap)
+    MAX_FOUNDER_QUESTIONS = 15
+    if memo.risks_open_questions.questions_for_founders:
+        capped = []
+        q_count = 0
+        for item in memo.risks_open_questions.questions_for_founders:
+            is_header = not str(item).strip().endswith('?') and len(str(item)) < 60
+            if is_header:
+                capped.append(item)
+            elif q_count < MAX_FOUNDER_QUESTIONS:
+                capped.append(item)
+                q_count += 1
+            # else: skip — over the cap
+        memo.risks_open_questions.questions_for_founders = capped
+
     if verbose:
         print(f"  [SYNTHESIS] Executive Summary rewritten with full context")
         print(f"  [SYNTHESIS] {len(synthesis.cross_section_issues)} cross-section issues identified")
         if synthesis.recovered_fields:
             print(f"  [SYNTHESIS] {len(synthesis.recovered_fields)} field recoveries noted")
-        print(f"  [SYNTHESIS] {len(synthesis.additional_questions_for_founders)} additional founder questions added")
+        q_total = len([q for q in (memo.risks_open_questions.questions_for_founders or []) if str(q).strip().endswith('?')])
+        print(f"  [SYNTHESIS] {q_total} founder questions (capped at {MAX_FOUNDER_QUESTIONS})")
+
+    return memo
+
+
+def _normalize_for_dedup(text: str) -> set:
+    """Extract key numbers and lowercased words for fuzzy dedup comparison."""
+    import re
+    # Extract all numbers (including decimals and percentages)
+    numbers = set(re.findall(r'[\d]+(?:\.[\d]+)?%?', text.lower()))
+    # Extract meaningful words (4+ chars, skip common words)
+    skip = {'with', 'that', 'this', 'from', 'their', 'have', 'been', 'were', 'will',
+            'than', 'more', 'also', 'which', 'about', 'into', 'other', 'some'}
+    words = set(w for w in re.findall(r'[a-z]{4,}', text.lower()) if w not in skip)
+    return numbers | words
+
+
+def deduplicate_discrepancies(memo, verbose: bool = True):
+    """Remove duplicate discrepancies across memo sections.
+
+    Keeps each discrepancy only in the first section where it appears.
+    Uses fuzzy matching: if two discrepancies share >60% of their key
+    words/numbers, they're considered duplicates.
+    """
+    section_attrs = [
+        'management_team', 'market_opportunity', 'business_model',
+        'product_technology', 'gtm_strategy', 'traction_momentum',
+        'competitive_landscape', 'moat_defensibility',
+    ]
+
+    seen_signatures = []  # list of (normalized_set, section_attr, index)
+    removals = []  # (section_attr, index) pairs to remove
+
+    for attr in section_attrs:
+        section = getattr(memo, attr, None)
+        if not section:
+            continue
+        discrepancies = getattr(section, 'discrepancies', None) or []
+        for i, d in enumerate(discrepancies):
+            d_norm = _normalize_for_dedup(str(d))
+            if not d_norm:
+                continue
+            # Check against all previously seen discrepancies
+            is_dup = False
+            for seen_norm, seen_attr, seen_idx in seen_signatures:
+                overlap = d_norm & seen_norm
+                union = d_norm | seen_norm
+                if union and len(overlap) / len(union) > 0.5:
+                    is_dup = True
+                    break
+            if is_dup:
+                removals.append((attr, i))
+            else:
+                seen_signatures.append((d_norm, attr, i))
+
+    # Remove duplicates (iterate in reverse to preserve indices)
+    removed_count = 0
+    for attr, idx in sorted(removals, key=lambda x: x[1], reverse=True):
+        section = getattr(memo, attr)
+        section.discrepancies.pop(idx)
+        removed_count += 1
+
+    if verbose and removed_count:
+        print(f"  [DEDUP] Removed {removed_count} duplicate discrepancies across sections")
 
     return memo
 
@@ -1026,8 +1105,10 @@ def extract_full_memo(
             # before load_dotenv() ran if enrichment.config was imported early)
             config = enrichment_config or EnrichmentConfig()
             if verbose:
-                has_key = bool(config.gemini_api_key)
-                print(f"  [ENRICH] Gemini API key present: {has_key}")
+                has_gemini = bool(config.gemini_api_key)
+                has_rapid = bool(config.rapidapi_key)
+                print(f"  [ENRICH] Gemini API key present: {has_gemini}")
+                print(f"  [ENRICH] RapidAPI key present: {has_rapid}")
             enrichment_mgr = EnrichmentManager(config=config)
 
             # Log provider init errors
@@ -1084,6 +1165,12 @@ def extract_full_memo(
                 print(f"  [WARN] Synthesis failed (memo still usable without it): {e}")
             # Memo is still complete from Phase 1 — synthesis is best-effort
 
+    # Deduplicate discrepancies that appear in multiple sections
+    memo = deduplicate_discrepancies(memo, verbose=verbose)
+
+    # Ensure all prose text ends with proper punctuation
+    memo = _ensure_memo_punctuation(memo)
+
     if verbose:
         print(f"\n{'='*60}")
         print(f"Memo extraction complete!")
@@ -1107,6 +1194,66 @@ def _strip_citations(text: str) -> str:
     # Clean up orphaned punctuation like ". ." from removed citations at end of sentences
     cleaned = re.sub(r'\.\s*\.', '.', cleaned)
     return cleaned
+
+
+def _ensure_punctuation(text: str) -> str:
+    """Ensure text ends with terminal punctuation. Adds a period if missing."""
+    if not text or not text.strip():
+        return text
+    stripped = text.rstrip()
+    # Already ends with punctuation (including citation-style parens)
+    if stripped[-1] in '.!?:;)':
+        return text
+    return stripped + '.'
+
+
+def _ensure_memo_punctuation(memo):
+    """Post-process all memo text fields to ensure sentences end with punctuation."""
+    # Sections with string fields that should be proper sentences
+    section_attrs = [
+        'management_team', 'market_opportunity', 'business_model',
+        'product_technology', 'gtm_strategy', 'traction_momentum',
+        'competitive_landscape', 'moat_defensibility', 'risks_open_questions',
+    ]
+    # Fields that contain prose text (skip list fields, enums, names, etc.)
+    prose_fields = {
+        'summary', 'domain_credibility', 'startup_experience', 'skill_balance',
+        'coachability', 'commitment_level', 'customer_pain', 'ideal_customer_profile',
+        'wedge_market', 'how_make_money', 'who_pays', 'recurring_vs_onetime',
+        'gross_margin_profile', 'product_description', 'technical_breakthrough',
+        'proof_it_works', 'problem_relevance', 'manufacturability',
+        'first_buyer', 'how_get_in_door', 'channel_strategy', 'sales_cycle_length',
+        'accomplishments', 'customers_pilots_revenue', 'third_party_validation',
+        'how_customers_solve_today', 'why_meaningfully_better', 'differentiation_type',
+        'copy_prevention', 'ip_vs_headstart', 'switching_costs', 'moat_strength_trajectory',
+        'what_could_kill',
+    }
+    for attr in section_attrs:
+        section = getattr(memo, attr, None)
+        if not section:
+            continue
+        for field_name in prose_fields:
+            val = getattr(section, field_name, None)
+            if isinstance(val, str) and val.strip():
+                setattr(section, field_name, _ensure_punctuation(val))
+        # Also fix list-of-string fields (discrepancies, etc.)
+        for list_field in ['discrepancies', 'unproven_assumptions', 'execution_bottlenecks',
+                           'team_gaps', 'awards_grants', 'fundraising_history']:
+            lst = getattr(section, list_field, None)
+            if isinstance(lst, list):
+                for i, item in enumerate(lst):
+                    if isinstance(item, str) and item.strip():
+                        lst[i] = _ensure_punctuation(item)
+
+    # Fix executive summary fields
+    es = memo.executive_summary
+    if es:
+        for f in ['one_liner', 'problem_and_urgency', 'unique_insight', 'why_now', 'traction_summary']:
+            val = getattr(es, f, None)
+            if isinstance(val, str) and val.strip():
+                setattr(es, f, _ensure_punctuation(val))
+
+    return memo
 
 
 def format_memo_markdown(memo: InvestmentMemo) -> str:
@@ -1445,7 +1592,12 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 """
         if memo.risks_open_questions.questions_for_founders:
             for q in memo.risks_open_questions.questions_for_founders:
-                md += f"- {q}\n"
+                q_str = str(q)
+                # Topic headers (non-question short strings) render as bold subheaders
+                if not q_str.strip().endswith('?') and len(q_str) < 60:
+                    md += f"\n**{q_str}**\n"
+                else:
+                    md += f"- {q_str}\n"
 
         md += f"""
 **Summary:** {memo.risks_open_questions.summary}
@@ -1643,11 +1795,6 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
             if not single_citation_pattern.search(inner):
                 continue
 
-            # Add text before this citation block (strip trailing space before superscript)
-            before_text = text[last_end:block_match.start()]
-            if before_text:
-                paragraph.add_run(before_text.rstrip(' '))
-
             # Parse individual citations (separated by semicolons) and collect ref numbers
             parts = [p.strip() for p in inner.split(';')]
             ref_nums = []
@@ -1656,11 +1803,27 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
                 if m:
                     category = m.group(1).strip()
                     doc_name = m.group(2).strip()
-                    # Capitalize category for display (e.g., "company provided" -> "Company Provided")
                     cat_display = category.title()
                     ref_num = _get_ref_number(cat_display, doc_name)
                     if ref_num not in ref_nums:
                         ref_nums.append(ref_num)
+
+            # Peek ahead: if punctuation follows the citation block, place it
+            # BEFORE the superscript for formal style ("claim.¹" not "claim¹.")
+            cite_end = block_match.end()
+            trailing_punct = ''
+            if cite_end < len(text) and text[cite_end] in '.,:;!?':
+                trailing_punct = text[cite_end]
+                cite_end += 1
+
+            # Add text before this citation block (strip trailing space)
+            before_text = text[last_end:block_match.start()]
+            if before_text:
+                paragraph.add_run(before_text.rstrip(' '))
+
+            # Add trailing punctuation BEFORE superscript
+            if trailing_punct:
+                paragraph.add_run(trailing_punct)
 
             # Render superscript reference numbers (e.g., ¹·² for multi-citations)
             for i, rn in enumerate(ref_nums):
@@ -1671,7 +1834,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
                     run.font.color.rgb = CITATION_BLUE
                 _add_superscript_ref(paragraph, rn)
 
-            last_end = block_match.end()
+            last_end = cite_end
             # Skip any trailing space after citation block
             if last_end < len(text) and text[last_end] == ' ':
                 last_end += 1
@@ -1796,7 +1959,10 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         ]
     for i, (m_name, m_value) in enumerate(ms_data, start=1):
         table.rows[i].cells[0].text = m_name
-        table.rows[i].cells[1].text = str(m_value) if m_value else 'N/A'
+        # Use citation-aware rendering for cell text
+        cell_para = table.rows[i].cells[1].paragraphs[0]
+        cell_para.clear()
+        _add_text_with_citations(cell_para, str(m_value) if m_value else 'N/A')
 
     # Inline citations are embedded in the text fields — no separate sources block needed
 
@@ -1829,7 +1995,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         for founder in memo.management_team.founders:
             p = doc.add_paragraph(style='List Bullet')
             p.add_run(f'{founder.name}').bold = True
-            p.add_run(f' ({founder.title}): {founder.background}')
+            _add_text_with_citations(p, f' ({founder.title}): {founder.background}')
         if memo.management_team.team_gaps:
             add_labeled_para('Team Gaps', _safe_join_docx(memo.management_team.team_gaps))
         add_labeled_para('Summary', memo.management_team.summary)
@@ -1865,7 +2031,9 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         ]
         for i, (metric, value) in enumerate(mkt_data, start=1):
             mkt_table.rows[i].cells[0].text = metric
-            mkt_table.rows[i].cells[1].text = str(value) if value else 'N/A'
+            cell_para = mkt_table.rows[i].cells[1].paragraphs[0]
+            cell_para.clear()
+            _add_text_with_citations(cell_para, str(value) if value else 'N/A')
         doc.add_paragraph()
         add_labeled_para('Methodology', sizing.sizing_methodology if hasattr(sizing, 'sizing_methodology') else None)
         add_labeled_para('Realism Check', sizing.realism_check if hasattr(sizing, 'realism_check') else None)
@@ -1983,7 +2151,15 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         if memo.risks_open_questions.questions_for_founders:
             doc.add_heading('Questions for Founders', level=2)
             for q in memo.risks_open_questions.questions_for_founders:
-                doc.add_paragraph(str(q), style='List Bullet')
+                q_str = str(q)
+                # Detect topic headers (lines without '?' that act as group labels)
+                if not q_str.strip().endswith('?') and len(q_str) < 60:
+                    h = doc.add_heading(q_str, level=3)
+                    for run in h.runs:
+                        run.font.size = Pt(12)
+                else:
+                    p = doc.add_paragraph(style='List Bullet')
+                    _add_text_with_citations(p, q_str)
         add_labeled_para('Summary', memo.risks_open_questions.summary)
         _render_references()
     except Exception as e:
@@ -2066,19 +2242,30 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
         section.left_margin = Inches(1)
         section.right_margin = Inches(1)
 
-    # Styles
+    # Styles — ensure all body text is 11pt
     style = doc.styles['Normal']
     style.font.name = 'Avenir Next LT Pro'
     style.font.size = Pt(11)
 
+    # Ensure List Bullet style also uses 11pt
+    try:
+        bullet_style = doc.styles['List Bullet']
+        bullet_style.font.name = 'Avenir Next LT Pro'
+        bullet_style.font.size = Pt(11)
+    except KeyError:
+        pass
+
+    # Heading styles: all 11pt except Title (kept larger for "Investment Brief")
     for i in range(4):
         hs = doc.styles[f'Heading {i}'] if i > 0 else doc.styles['Title']
         hs.font.name = 'Avenir Next LT Pro Demi'
         hs.font.color.rgb = OLIVE_GREEN
         hs.element.rPr.rFonts.set(qn('w:ascii'), 'Avenir Next LT Pro Demi')
         hs.element.rPr.rFonts.set(qn('w:hAnsi'), 'Avenir Next LT Pro Demi')
+        if i > 0:
+            hs.font.size = Pt(11)
 
-    # Title
+    # Title (only element that stays larger than 11pt)
     title = doc.add_heading(f'Investment Brief: {company_name}', level=0)
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
     for run in title.runs:
@@ -2090,16 +2277,68 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
     subtitle.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run = subtitle.add_run('Short Form \u2014 5-Page Summary')
     run.italic = True
-    run.font.size = Pt(12)
+    run.font.size = Pt(11)
     subtitle.add_run(f'\nPrepared: {short_form.date_prepared}')
 
     doc.add_paragraph()  # Spacer
+
+    def _add_paragraph_with_bold(text):
+        """Add a paragraph, converting **bold** markers to actual bold formatting."""
+        import re as _re
+        p = doc.add_paragraph()
+        bold_pattern = _re.compile(r'\*\*(.+?)\*\*')
+        last_end = 0
+        for m in bold_pattern.finditer(text):
+            # Add text before the bold marker
+            if m.start() > last_end:
+                p.add_run(text[last_end:m.start()])
+            # Add the bold text
+            run = p.add_run(m.group(1))
+            run.bold = True
+            last_end = m.end()
+        # Add remaining text
+        if last_end < len(text):
+            p.add_run(text[last_end:])
+        return p
+
+    def _render_section_content(content):
+        """Render a ShortFormSection content block with bold marker support."""
+        for para_text in content.split('\n\n'):
+            text = para_text.strip()
+            if not text:
+                continue
+            # Handle single-newline separated bullet lists within a block
+            lines = text.split('\n')
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                if line.startswith(('- ', '• ', '– ')):
+                    # Render as bullet with bold support
+                    p = doc.add_paragraph(style='List Bullet')
+                    import re as _re
+                    bullet_text = line.lstrip('-•– ').strip()
+                    bold_pattern = _re.compile(r'\*\*(.+?)\*\*')
+                    last_end = 0
+                    for m in bold_pattern.finditer(bullet_text):
+                        if m.start() > last_end:
+                            p.add_run(bullet_text[last_end:m.start()])
+                        run = p.add_run(m.group(1))
+                        run.bold = True
+                        last_end = m.end()
+                    if last_end < len(bullet_text):
+                        p.add_run(bullet_text[last_end:])
+                elif len(lines) > 1 and line.startswith(('1', '2', '3', '4', '5', '6', '7', '8', '9')):
+                    # Numbered list item
+                    _add_paragraph_with_bold(line)
+                else:
+                    _add_paragraph_with_bold(line)
 
     # Company Snapshot
     doc.add_heading('Company Snapshot', level=1)
     for para_text in short_form.company_snapshot.split('\n\n'):
         if para_text.strip():
-            doc.add_paragraph(para_text.strip())
+            _add_paragraph_with_bold(para_text.strip())
 
     # Page break — 5 M's start on page 2
     doc.add_page_break()
@@ -2137,58 +2376,22 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
 
     # Strengths
     doc.add_heading(short_form.strengths.heading, level=1)
-    for para_text in short_form.strengths.content.split('\n\n'):
-        if para_text.strip():
-            doc.add_paragraph(para_text.strip())
+    _render_section_content(short_form.strengths.content)
 
     # Concerns
     doc.add_heading(short_form.concerns.heading, level=1)
-    for para_text in short_form.concerns.content.split('\n\n'):
-        if para_text.strip():
-            doc.add_paragraph(para_text.strip())
+    _render_section_content(short_form.concerns.content)
 
     # Market Position
     doc.add_heading(short_form.market_position.heading, level=1)
-    for para_text in short_form.market_position.content.split('\n\n'):
-        if para_text.strip():
-            doc.add_paragraph(para_text.strip())
+    _render_section_content(short_form.market_position.content)
 
     # Page break — Next Steps start on page 5
     doc.add_page_break()
 
     # Next Steps
     doc.add_heading(short_form.next_steps.heading, level=1)
-    questions_rendered = 0
-    for para_text in short_form.next_steps.content.split('\n\n'):
-        text = para_text.strip()
-        if not text:
-            continue
-
-        # Bold "Recommended diligence steps:" label
-        lower = text.lower()
-        if lower.startswith('recommended diligence steps'):
-            p = doc.add_paragraph()
-            # Split at the colon to bold just the label
-            colon_idx = text.find(':')
-            if colon_idx >= 0:
-                run = p.add_run(text[:colon_idx + 1])
-                run.bold = True
-                remainder = text[colon_idx + 1:].strip()
-                if remainder:
-                    p.add_run(' ' + remainder)
-            else:
-                run = p.add_run(text)
-                run.bold = True
-            continue
-
-        # Count question-like lines (numbered items or bullets) and cap at 6
-        is_question = (text[0].isdigit() or text.startswith('-') or text.startswith('•'))
-        if is_question:
-            if questions_rendered >= 6:
-                continue
-            questions_rendered += 1
-
-        doc.add_paragraph(text)
+    _render_section_content(short_form.next_steps.content)
 
     # Investment Signal
     doc.add_paragraph()  # Spacer

@@ -219,6 +219,14 @@ QUALITY CRITERIA:
 - Questions for founders should be probing, not softballs — ask about the hard things
 - Distinguish between risks that are typical for this stage vs genuinely concerning
 
+FOUNDER QUESTIONS FORMAT:
+- Generate AT MOST 12 questions (the synthesis agent may add a few more, total cap is 15)
+- Organize questions under 2-4 topic headers (e.g., "Technology & Scale-Up", "Market & Commercialization", "Team & Execution", "Financial & Capital")
+- In the questions_for_founders list, include topic headers as plain strings (no question mark) followed by the questions under that topic
+- Example list: ["Technology & Scale-Up", "What is the current yield rate at lab scale vs what's needed for commercial viability?", "Market & Commercialization", "What evidence do you have that customers will pay a premium over incumbent solutions?"]
+- Prioritize the hardest, most decision-relevant questions first within each topic
+- Every question must end with a question mark
+
 COMMON PITFALLS:
 - Listing generic risks that apply to every startup ("market risk", "execution risk") without specificity
 - Being too gentle — this section exists to be intellectually honest about what could go wrong
@@ -269,9 +277,9 @@ YOUR SPECIFIC RESPONSIBILITIES:
 
 3. RECOVER NULL FIELDS: If a specialist section has null/empty fields but another section contains relevant data, note what can be filled in.
 
-4. GENERATE CROSS-SECTION FOUNDER QUESTIONS: The Risks section has its own questions, but you can generate additional questions informed by tensions across ALL sections (e.g., "Market Opportunity suggests long sales cycles but Business Model assumes rapid revenue growth — what's the realistic timeline?")
+4. GENERATE CROSS-SECTION FOUNDER QUESTIONS: The Risks section has its own questions (up to 12), but you can generate up to 3 additional questions informed by tensions across ALL sections (e.g., "Market Opportunity suggests long sales cycles but Business Model assumes rapid revenue growth — what's the realistic timeline?"). Do NOT duplicate questions that the Risk Analyst already covers.
 
-5. COHERENCE ASSESSMENT: Provide a brief note on overall memo quality — are the sections telling a consistent story? Where is confidence highest/lowest?
+5. COHERENCE ASSESSMENT: Provide a brief note on the FINAL memo quality AFTER your revisions — are the sections telling a consistent story? Where is confidence highest/lowest? Do NOT mention the pre-synthesis state or the fact that the executive summary was originally drafted before specialists — assess the quality of the FINISHED product as it will be delivered to the reader.
 
 6. ENRICHMENT DATA INTEGRATION: If real-time enrichment data is provided (after the section outputs),
    you MUST embed relevant findings into the appropriate section text fields using EXTERNAL: prefixed lines.
@@ -346,9 +354,11 @@ YOUR SPECIFIC RESPONSIBILITIES:
    and moat assessment into one cohesive section. Include TAM/SAM/SOM figures and
    name specific competitors with their funding levels if available.
 
-6. OPEN QUESTIONS & NEXT STEPS: List the top 5-7 most important questions for founders
-   and any recommended diligence steps or gating items before investment decision.
-   Draw from both the Risks section and cross-section tensions.
+6. OPEN QUESTIONS & NEXT STEPS: Structure this section with three clear sub-sections:
+   a) Questions for Founders (5-7 probing questions drawn from Risks and cross-section tensions)
+   b) Recommended Diligence Steps (2-4 specific follow-up actions, e.g., "Request audited financials", "Schedule technical deep-dive on manufacturing process")
+   c) Gating Items Before Investment Decision (2-3 hard requirements that must be met, e.g., "Third-party validation of yield rates", "VP Sales hire identified")
+   Use bullet points (starting with "- ") for each item. Do NOT leave any sub-section empty — if data is limited, note what's needed.
 
 7. INVESTMENT SIGNAL: Write one honest sentence summarizing the overall signal.
    Examples: "Strong fundamentals with execution risk" or "Compelling technology in
@@ -358,6 +368,7 @@ FORMATTING RULES:
 - Include EXTERNAL data points where they strengthen the argument
 - Do NOT include inline citations — this is a clean executive read
 - Total content should fit in approximately 5 printed pages (11pt font, 1-inch margins)
+- Do NOT use markdown bold markers (**text**) in your output — write plain text. Bold formatting will be applied by the renderer for section headings and labels.
 - Use neutral, factual language throughout
 
 OUTPUT: Return valid JSON matching the ShortFormMemo schema."""
