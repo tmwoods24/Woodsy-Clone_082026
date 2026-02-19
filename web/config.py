@@ -10,8 +10,9 @@ PROJECT_ROOT = Path(__file__).parent.parent
 WEB_DIR = Path(__file__).parent
 TEMPLATES_DIR = WEB_DIR / "templates"
 STATIC_DIR = WEB_DIR / "static"
-OUTPUT_DIR = PROJECT_ROOT / "outputs"
-DB_PATH = PROJECT_ROOT / "jobs.db"
+PERSISTENT_DIR = Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH", ""))
+OUTPUT_DIR = (PERSISTENT_DIR / "outputs") if PERSISTENT_DIR.parts else (PROJECT_ROOT / "outputs")
+DB_PATH = (PERSISTENT_DIR / "jobs.db") if PERSISTENT_DIR.parts else (PROJECT_ROOT / "jobs.db")
 
 # Auth
 APP_PASSWORD = os.getenv("APP_PASSWORD", "changeme")

@@ -3,13 +3,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from web.config import STATIC_DIR, EXTRA_CORS_ORIGINS
+from web.config import STATIC_DIR, EXTRA_CORS_ORIGINS, OUTPUT_DIR
 from web.database import init_db
 from web.routes import api, pages
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     await init_db()
     yield
 
