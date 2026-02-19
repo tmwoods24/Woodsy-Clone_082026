@@ -40,3 +40,8 @@ async def job_history_page(request: Request):
         return RedirectResponse(url="/login", status_code=303)
     jobs = await list_jobs()
     return templates.TemplateResponse("job_history.html", {"request": request, "jobs": jobs})
+
+
+@router.get("/admin", response_class=HTMLResponse)
+async def admin_page(request: Request):
+    return templates.TemplateResponse("admin.html", {"request": request})

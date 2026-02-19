@@ -7,9 +7,9 @@ from typing import List
 from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse, FileResponse
 
-from web.auth import hash_password, verify_password, create_session_token, is_authenticated
+from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email
 from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY
-from web.database import create_job, get_job, list_jobs, create_user, get_user, use_invite_code, create_invite_code
+from web.database import create_job, get_job, list_jobs, create_user, get_user, use_invite_code, create_invite_code, update_last_login, list_users
 from web.jobs import start_job
 
 router = APIRouter()
@@ -54,6 +54,7 @@ async def signup(request: Request):
         return JSONResponse({"error": "Invalid or already used invite code"}, status_code=400)
 
     await create_user(email, hash_password(password), name or None)
+    await update_last_login(email)
 
     token = create_session_token(email)
     response = JSONResponse({"status": "ok", "email": email})
@@ -74,6 +75,7 @@ async def login(request: Request):
     if not user or not verify_password(password, user["password_hash"]):
         return JSONResponse({"error": "Invalid email or password"}, status_code=401)
 
+    await update_last_login(email)
     token = create_session_token(email)
     response = JSONResponse({"status": "ok", "email": email})
     response.set_cookie("session", token, httponly=True, samesite="none", secure=True, max_age=86400)
@@ -153,7 +155,8 @@ async def create_extraction_job(request: Request):
         with open(dest, "wb") as out:
             out.write(content)
 
-    await create_job(job_id, company_name, model, filenames, str(dataroom_path), str(output_dir))
+    user_email = get_current_user_email(request)
+    await create_job(job_id, company_name, model, filenames, str(dataroom_path), str(output_dir), user_email=user_email)
 
     # Launch background extraction
     start_job(job_id, str(dataroom_path), company_name, model, str(output_dir))
@@ -272,3 +275,16 @@ async def email_memo_summary(request: Request, job_id: str):
         return JSONResponse({"status": "error", "detail": result["error"]}, status_code=500)
 
     return JSONResponse({"status": "sent", "recipients": recipients})
+
+
+# --- Admin ---
+
+@router.get("/admin/data")
+async def admin_data(request: Request):
+    """Return users and jobs for the admin dashboard. Requires APP_SECRET_KEY."""
+    auth = request.headers.get("Authorization", "")
+    if auth != APP_SECRET_KEY:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    users = await list_users()
+    jobs = await list_jobs(limit=200)
+    return JSONResponse({"users": users, "jobs": jobs})

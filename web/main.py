@@ -3,7 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from web.config import STATIC_DIR
+from web.config import STATIC_DIR, EXTRA_CORS_ORIGINS
 from web.database import init_db
 from web.routes import api, pages
 
@@ -25,7 +25,7 @@ app.add_middleware(
         "https://id-preview--fd70892c-d992-442f-9744-d8b90e67828a.lovable.app",
         "https://fd70892c-d992-442f-9744-d8b90e67828a.lovableproject.com",
         "https://woodsyai.lovable.app",
-    ],
+    ] + EXTRA_CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

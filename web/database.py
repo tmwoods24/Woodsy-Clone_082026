@@ -3,7 +3,7 @@ import secrets
 import aiosqlite
 import sqlite3
 from datetime import datetime
-from web.config import DB_PATH
+from web.config import DB_PATH, INVITE_CODE
 
 CREATE_JOBS_TABLE = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT PRIMARY KEY,
     password_hash TEXT NOT NULL,
     name TEXT,
-    created_at TEXT DEFAULT (datetime('now'))
+    created_at TEXT DEFAULT (datetime('now')),
+    last_login TEXT
 )
 """
 
@@ -49,6 +50,12 @@ async def init_db():
         await db.execute(CREATE_JOBS_TABLE)
         await db.execute(CREATE_USERS_TABLE)
         await db.execute(CREATE_INVITE_CODES_TABLE)
+        # Migrations for existing DBs
+        for col, table in [("last_login TEXT", "users")]:
+            try:
+                await db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
+            except Exception:
+                pass  # column already exists
         # Mark any stale "processing" jobs as failed on startup
         await db.execute(
             "UPDATE jobs SET status='failed', error='Server restarted' WHERE status IN ('pending', 'processing')"
@@ -65,6 +72,24 @@ async def create_user(email: str, password_hash: str, name: str = None):
             (email, password_hash, name),
         )
         await db.commit()
+
+
+async def update_last_login(email: str):
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "UPDATE users SET last_login = datetime('now') WHERE email = ?", (email,)
+        )
+        await db.commit()
+
+
+async def list_users() -> list[dict]:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT email, name, created_at, last_login FROM users ORDER BY created_at DESC"
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(row) for row in rows]
 
 
 async def get_user(email: str) -> dict | None:
@@ -86,6 +111,11 @@ async def create_invite_code() -> str:
 
 
 async def use_invite_code(code: str, email: str) -> bool:
+    # Static reusable invite code (configurable via INVITE_CODE env var)
+    if INVITE_CODE and code.strip().upper() == INVITE_CODE.upper():
+        return True
+
+    # One-time DB-based invite codes still work as a fallback
     async with aiosqlite.connect(str(DB_PATH)) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
@@ -102,12 +132,12 @@ async def use_invite_code(code: str, email: str) -> bool:
         return True
 
 
-async def create_job(job_id, company_name, model, files_uploaded, dataroom_path, output_dir):
+async def create_job(job_id, company_name, model, files_uploaded, dataroom_path, output_dir, user_email=None):
     async with aiosqlite.connect(str(DB_PATH)) as db:
         await db.execute(
-            """INSERT INTO jobs (id, company_name, model, status, files_uploaded, dataroom_path, output_dir, file_count)
-               VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)""",
-            (job_id, company_name, model, json.dumps(files_uploaded), dataroom_path, output_dir, len(files_uploaded))
+            """INSERT INTO jobs (id, company_name, model, status, files_uploaded, dataroom_path, output_dir, file_count, user_email)
+               VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)""",
+            (job_id, company_name, model, json.dumps(files_uploaded), dataroom_path, output_dir, len(files_uploaded), user_email)
         )
         await db.commit()
 

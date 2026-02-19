@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+
+{% block nav %}{% endblock %}
+
+{% block title %}Admin - VC Diligence Agent{% endblock %}
+
+{% block content %}
+<div class="page-container">
+    <div class="page-header">
+        <h1>Admin Dashboard</h1>
+    </div>
+
+    <div id="auth-section" class="login-container" style="margin-top:2rem">
+        <div class="login-card">
+            <p class="login-subtitle">Enter the admin secret key to continue</p>
+            <div class="form-group">
+                <input type="password" id="admin-key" placeholder="Secret Key" autofocus>
+            </div>
+            <button class="btn btn-primary btn-full" onclick="loadAdmin()">Unlock</button>
+            <div id="auth-error" class="error-msg" style="display:none;color:#e74c3c;margin-top:.5rem"></div>
+        </div>
+    </div>
+
+    <div id="dashboard" style="display:none">
+        <h2>Registered Users</h2>
+        <table class="jobs-table" id="users-table">
+            <thead>
+                <tr>
+                    <th>Email</th>
+                    <th>Name</th>
+                    <th>Signed Up</th>
+                    <th>Last Login</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+        <p id="no-users" class="empty-state" style="display:none">No users yet.</p>
+
+        <h2 style="margin-top:2rem">Memo Generation Log</h2>
+        <table class="jobs-table" id="jobs-table">
+            <thead>
+                <tr>
+                    <th>Company</th>
+                    <th>Model</th>
+                    <th>Status</th>
+                    <th>Created By</th>
+                    <th>Created At</th>
+                    <th>Completed At</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+        <p id="no-jobs" class="empty-state" style="display:none">No memos generated yet.</p>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function loadAdmin() {
+    const key = document.getElementById('admin-key').value.trim();
+    if (!key) return;
+
+    fetch('/api/admin/data', { headers: { 'Authorization': key } })
+        .then(r => {
+            if (!r.ok) throw new Error('Invalid key');
+            return r.json();
+        })
+        .then(data => {
+            sessionStorage.setItem('adminKey', key);
+            document.getElementById('auth-section').style.display = 'none';
+            document.getElementById('dashboard').style.display = 'block';
+            renderUsers(data.users);
+            renderJobs(data.jobs);
+        })
+        .catch(() => {
+            const err = document.getElementById('auth-error');
+            err.textContent = 'Invalid secret key';
+            err.style.display = 'block';
+        });
+}
+
+function renderUsers(users) {
+    const tbody = document.querySelector('#users-table tbody');
+    if (!users.length) {
+        document.getElementById('no-users').style.display = 'block';
+        document.getElementById('users-table').style.display = 'none';
+        return;
+    }
+    tbody.innerHTML = users.map(u => `
+        <tr>
+            <td>${u.email}</td>
+            <td>${u.name || '—'}</td>
+            <td>${u.created_at || '—'}</td>
+            <td>${u.last_login || 'Never'}</td>
+        </tr>
+    `).join('');
+}
+
+function renderJobs(jobs) {
+    const tbody = document.querySelector('#jobs-table tbody');
+    if (!jobs.length) {
+        document.getElementById('no-jobs').style.display = 'block';
+        document.getElementById('jobs-table').style.display = 'none';
+        return;
+    }
+    tbody.innerHTML = jobs.map(j => `
+        <tr>
+            <td>${j.company_name}</td>
+            <td>${j.model}</td>
+            <td><span class="badge badge-${j.status}">${j.status.charAt(0).toUpperCase() + j.status.slice(1)}</span></td>
+            <td>${j.user_email || '—'}</td>
+            <td>${j.created_at || '—'}</td>
+            <td>${j.completed_at || '—'}</td>
+        </tr>
+    `).join('');
+}
+
+// Allow Enter key to submit
+document.getElementById('admin-key').addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') loadAdmin();
+});
+
+// Auto-load if key is cached in session
+(function() {
+    const cached = sessionStorage.getItem('adminKey');
+    if (cached) {
+        document.getElementById('admin-key').value = cached;
+        loadAdmin();
+    }
+})();
+</script>
+{% endblock %}

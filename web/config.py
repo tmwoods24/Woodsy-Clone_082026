@@ -18,6 +18,12 @@ APP_PASSWORD = os.getenv("APP_PASSWORD", "changeme")
 APP_SECRET_KEY = os.getenv("APP_SECRET_KEY", secrets.token_hex(32))
 SESSION_MAX_AGE = 86400  # 24 hours
 
+# CORS — add custom domains here (comma-separated) so they're allowed without a code deploy
+EXTRA_CORS_ORIGINS = [o.strip() for o in os.getenv("EXTRA_CORS_ORIGINS", "").split(",") if o.strip()]
+
+# Invite code — static reusable code for signups (change via env var)
+INVITE_CODE = os.getenv("INVITE_CODE", "TMWOODS")
+
 # Email (optional — only needed if using "Email me a summary" feature)
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
 EMAIL_FROM = os.getenv("EMAIL_FROM", "VC Diligence Agent <onboarding@resend.dev>")
