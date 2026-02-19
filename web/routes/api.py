@@ -8,8 +8,8 @@ from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse, FileResponse
 
 from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email
-from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY
-from web.database import create_job, get_job, list_jobs, create_user, get_user, use_invite_code, create_invite_code, update_last_login, list_users
+from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE, DEMO_MEMO_LIMIT, ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM
+from web.database import create_job, get_job, list_jobs, create_user, get_user, use_invite_code, create_invite_code, update_last_login, list_users, count_user_jobs, update_user_tier
 from web.jobs import start_job
 
 router = APIRouter()
@@ -53,7 +53,11 @@ async def signup(request: Request):
     if not code_valid:
         return JSONResponse({"error": "Invalid or already used invite code"}, status_code=400)
 
-    await create_user(email, hash_password(password), name or None)
+    # Set access tier based on invite code
+    is_demo = DEMO_INVITE_CODE and invite_code.strip().upper() == DEMO_INVITE_CODE.upper()
+    access_tier = "demo" if is_demo else "full"
+
+    await create_user(email, hash_password(password), name or None, access_tier=access_tier)
     await update_last_login(email)
 
     token = create_session_token(email)
@@ -102,6 +106,18 @@ async def create_extraction_job(request: Request):
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Not authenticated")
 
+    # Check demo tier usage limit
+    user_email = get_current_user_email(request)
+    if user_email:
+        user = await get_user(user_email)
+        if user and user.get("access_tier") == "demo":
+            job_count = await count_user_jobs(user_email)
+            if job_count >= DEMO_MEMO_LIMIT:
+                return JSONResponse(
+                    {"error": "demo_limit_reached", "detail": "You've used your free demo. Request full access to generate more memos."},
+                    status_code=403,
+                )
+
     form = await request.form()
     company_name = form.get("company_name", "").strip()
     raw_model = form.get("model", "claude-sonnet-4-5-20250929")
@@ -115,6 +131,19 @@ async def create_extraction_job(request: Request):
         "gpt-4o-mini": "gpt-4o-mini",
     }
     model = MODEL_ALIASES.get(raw_model, raw_model)
+
+    # LinkedIn URLs (optional)
+    company_linkedin_url = form.get("company_linkedin_url", "").strip() or None
+    founder_names_li = form.getlist("founder_names_li")
+    founder_linkedin_urls = form.getlist("founder_linkedin_urls")
+
+    # Build founder name → LinkedIn URL mapping
+    linkedin_urls = {}
+    for name, url in zip(founder_names_li, founder_linkedin_urls):
+        name = name.strip()
+        url = url.strip()
+        if name and url:
+            linkedin_urls[name] = url
 
     if not company_name:
         raise HTTPException(status_code=400, detail="Company name is required")
@@ -155,11 +184,11 @@ async def create_extraction_job(request: Request):
         with open(dest, "wb") as out:
             out.write(content)
 
-    user_email = get_current_user_email(request)
     await create_job(job_id, company_name, model, filenames, str(dataroom_path), str(output_dir), user_email=user_email)
 
     # Launch background extraction
-    start_job(job_id, str(dataroom_path), company_name, model, str(output_dir))
+    start_job(job_id, str(dataroom_path), company_name, model, str(output_dir),
+              founder_linkedin_urls=linkedin_urls, company_linkedin_url=company_linkedin_url)
 
     return JSONResponse({"job_id": job_id, "status": "pending"})
 
@@ -290,6 +319,50 @@ async def email_memo_summary(request: Request, job_id: str):
     return JSONResponse({"status": "sent", "recipients": recipients})
 
 
+# --- Access Requests ---
+
+@router.post("/auth/request-access")
+async def request_access(request: Request):
+    """Demo users can request full access. Sends email to admin."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    email = get_current_user_email(request)
+    user = await get_user(email)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    # Prevent duplicate requests
+    if user.get("access_tier") == "pending":
+        return JSONResponse({"status": "already_requested", "detail": "Your request is already pending."})
+    if user.get("access_tier") == "full":
+        return JSONResponse({"status": "already_full", "detail": "You already have full access."})
+
+    # Mark as pending to prevent spam
+    await update_user_tier(email, "pending")
+
+    # Send email to admin
+    if ADMIN_EMAIL and RESEND_API_KEY:
+        import resend
+        resend.api_key = RESEND_API_KEY
+        try:
+            resend.Emails.send({
+                "from": EMAIL_FROM,
+                "to": [ADMIN_EMAIL],
+                "subject": "User is Requesting Full Access",
+                "html": f"""<p><strong>{user.get('name') or 'No name'}</strong> ({email}) has used their free demo and is requesting full access.</p>
+<p>To upgrade them, run:</p>
+<pre>curl -X POST https://api.woodsy-ai.com/api/admin/upgrade \\
+  -H "Authorization: YOUR_SECRET_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{{"email": "{email}"}}'</pre>""",
+            })
+        except Exception:
+            pass  # Don't fail the request if email fails
+
+    return JSONResponse({"status": "sent"})
+
+
 # --- Admin ---
 
 @router.get("/admin/data")
@@ -301,3 +374,20 @@ async def admin_data(request: Request):
     users = await list_users()
     jobs = await list_jobs(limit=200)
     return JSONResponse({"users": users, "jobs": jobs})
+
+
+@router.post("/admin/upgrade")
+async def upgrade_user(request: Request):
+    """Upgrade a user's access tier. Requires APP_SECRET_KEY."""
+    auth = request.headers.get("Authorization", "")
+    if auth != APP_SECRET_KEY:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    body = await request.json()
+    email = body.get("email", "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=400, detail="Email is required")
+    user = await get_user(email)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    await update_user_tier(email, "full")
+    return JSONResponse({"status": "ok", "email": email, "access_tier": "full"})

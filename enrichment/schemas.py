@@ -14,6 +14,7 @@ from enum import Enum
 class EnrichmentSource(str, Enum):
     """Which provider produced this data."""
     GEMINI_SEARCH = "gemini_search"
+    LINKEDIN = "linkedin"
     USPTO_PATENTSVIEW = "uspto_patentsview"
     SEC_EDGAR = "sec_edgar"
 
@@ -58,6 +59,67 @@ class FounderVerification(EnrichedDataPoint):
         description="Differences between what the memo says and what web search found"
     )
     verification_summary: Optional[str] = None
+
+
+# =============================================================================
+# LINKEDIN PROFILE DATA
+# =============================================================================
+
+class LinkedInExperience(BaseModel):
+    """A single work experience entry from LinkedIn."""
+    title: str
+    company: str
+    date_range: Optional[str] = None
+    duration: Optional[str] = None
+    description: Optional[str] = None
+    is_current: bool = False
+
+class LinkedInEducation(BaseModel):
+    """A single education entry from LinkedIn."""
+    school: str
+    degree: Optional[str] = None
+    field_of_study: Optional[str] = None
+    date_range: Optional[str] = None
+
+class LinkedInPost(BaseModel):
+    """A single LinkedIn post from a founder."""
+    text: str
+    posted_date: Optional[str] = None
+    num_likes: int = 0
+    num_comments: int = 0
+    num_reposts: int = 0
+
+class LinkedInCompanyPost(BaseModel):
+    """A single LinkedIn post from the company page."""
+    text: str
+    posted_date: Optional[str] = None
+    num_likes: int = 0
+    num_comments: int = 0
+    num_reposts: int = 0
+    post_url: Optional[str] = None
+
+class LinkedInCompanyActivity(EnrichedDataPoint):
+    """Company LinkedIn page activity."""
+    company_name: str
+    company_linkedin_url: str
+    recent_posts: List[LinkedInCompanyPost] = Field(default_factory=list)
+
+
+class LinkedInProfile(EnrichedDataPoint):
+    """Full LinkedIn profile data for a founder."""
+    founder_name: str
+    linkedin_url: str
+    headline: Optional[str] = None
+    about: Optional[str] = None
+    location: Optional[str] = None
+    follower_count: Optional[int] = None
+    connection_count: Optional[int] = None
+    current_company: Optional[str] = None
+    current_title: Optional[str] = None
+    experiences: List[LinkedInExperience] = Field(default_factory=list)
+    educations: List[LinkedInEducation] = Field(default_factory=list)
+    skills: List[str] = Field(default_factory=list)
+    recent_posts: List[LinkedInPost] = Field(default_factory=list)
 
 
 # =============================================================================
@@ -164,6 +226,14 @@ class EnrichmentTargets(BaseModel):
     """Extracted targets from the Phase 1 memo for enrichment lookups."""
     company_name: str
     founder_names: List[str] = Field(default_factory=list)
+    founder_linkedin_urls: dict = Field(
+        default_factory=dict,
+        description="Map of founder name -> LinkedIn URL, populated by Gemini provider or user input"
+    )
+    company_linkedin_url: Optional[str] = Field(
+        default=None,
+        description="Company LinkedIn page URL, provided by user for company posts enrichment"
+    )
     competitor_names: List[str] = Field(default_factory=list)
     patent_keywords: List[str] = Field(default_factory=list)
     customer_names: List[str] = Field(
@@ -184,6 +254,8 @@ class EnrichmentResults(BaseModel):
     """Complete output from all enrichment providers."""
     targets: EnrichmentTargets
     founder_verifications: List[FounderVerification] = Field(default_factory=list)
+    linkedin_profiles: List[LinkedInProfile] = Field(default_factory=list)
+    company_activity: Optional[LinkedInCompanyActivity] = None
     competitor_funding: List[CompetitorFunding] = Field(default_factory=list)
     company_news: List[CompanyNewsItem] = Field(default_factory=list)
     patent_landscape: Optional[PatentLandscape] = None
@@ -220,6 +292,48 @@ class EnrichmentResults(BaseModel):
                 url_tag = f" (Source: {fv.raw_source_url})" if fv.raw_source_url else ""
                 parts.append(f"Confidence: {fv.confidence.value}{url_tag}")
                 lines.append(" ".join(parts))
+            sections.append("\n".join(lines))
+
+        # LinkedIn profiles
+        if self.linkedin_profiles:
+            lines = ["## LinkedIn Profiles"]
+            for lp in self.linkedin_profiles:
+                parts = [f"- {lp.founder_name}:"]
+                if lp.headline:
+                    parts.append(f'"{lp.headline}".')
+                if lp.current_title and lp.current_company:
+                    parts.append(f"Currently {lp.current_title} at {lp.current_company}.")
+                if lp.educations:
+                    edu_strs = [f"{e.school} ({e.degree})" if e.degree else e.school for e in lp.educations[:3]]
+                    parts.append(f"Education: {', '.join(edu_strs)}.")
+                if lp.experiences:
+                    prior = [f"{e.title} at {e.company}" for e in lp.experiences if not e.is_current][:3]
+                    if prior:
+                        parts.append(f"Prior roles: {', '.join(prior)}.")
+                if lp.follower_count:
+                    parts.append(f"{lp.follower_count:,} LinkedIn followers.")
+                if lp.recent_posts:
+                    parts.append(f"{len(lp.recent_posts)} recent posts.")
+                    top_post = max(lp.recent_posts, key=lambda p: p.num_likes)
+                    if top_post.text:
+                        parts.append(f'Top post ({top_post.num_likes} likes): "{top_post.text[:150]}..."')
+                parts.append(f"Source: {lp.linkedin_url}")
+                lines.append(" ".join(parts))
+            sections.append("\n".join(lines))
+
+        # Company LinkedIn activity
+        if self.company_activity and self.company_activity.recent_posts:
+            ca = self.company_activity
+            lines = [f"## Company LinkedIn Activity ({ca.company_name})"]
+            lines.append(f"Source: {ca.company_linkedin_url}")
+            if ca.notes:
+                lines.append(f"Assessment: {ca.notes}")
+            lines.append(f"{len(ca.recent_posts)} recent posts (top by engagement):")
+            sorted_posts = sorted(ca.recent_posts, key=lambda p: p.num_likes, reverse=True)
+            for post in sorted_posts[:8]:
+                date_str = f" ({post.posted_date})" if post.posted_date else ""
+                engagement = f"{post.num_likes} likes, {post.num_comments} comments"
+                lines.append(f'- "{post.text[:200]}..."{date_str} — {engagement}')
             sections.append("\n".join(lines))
 
         # Competitor funding

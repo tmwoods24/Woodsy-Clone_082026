@@ -21,8 +21,13 @@ SESSION_MAX_AGE = 86400  # 24 hours
 # CORS — add custom domains here (comma-separated) so they're allowed without a code deploy
 EXTRA_CORS_ORIGINS = [o.strip() for o in os.getenv("EXTRA_CORS_ORIGINS", "").split(",") if o.strip()]
 
-# Invite code — static reusable code for signups (change via env var)
+# Invite codes
 INVITE_CODE = os.getenv("INVITE_CODE", "TMWOODS")
+DEMO_INVITE_CODE = os.getenv("DEMO_INVITE_CODE", "YOURFREEDEMO")
+DEMO_MEMO_LIMIT = int(os.getenv("DEMO_MEMO_LIMIT", "1"))
+
+# Admin notifications
+ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "tmeli@chicagobooth.edu")
 
 # Email (optional — only needed if using "Email me a summary" feature)
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")

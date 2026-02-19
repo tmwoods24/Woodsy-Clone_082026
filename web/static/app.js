@@ -68,6 +68,22 @@ function initUploadPage() {
             });
         });
 
+        // Append LinkedIn URLs
+        const companyLi = document.getElementById('company_linkedin_url');
+        if (companyLi && companyLi.value.trim()) {
+            formData.append('company_linkedin_url', companyLi.value.trim());
+        }
+
+        const founderRows = document.querySelectorAll('.founder-linkedin-row');
+        founderRows.forEach(row => {
+            const name = row.querySelector('.founder-name-input').value.trim();
+            const url = row.querySelector('.founder-url-input').value.trim();
+            if (name && url) {
+                formData.append('founder_names_li', name);
+                formData.append('founder_linkedin_urls', url);
+            }
+        });
+
         fetch('/api/jobs', { method: 'POST', body: formData })
             .then(r => {
                 if (r.redirected) {
@@ -129,6 +145,36 @@ function updateSubmitButton() {
         btn.disabled = total === 0;
         btn.textContent = total > 0 ? `Generate Memo (${total} file${total > 1 ? 's' : ''})` : 'Generate Memo';
     }
+}
+
+
+// --- LinkedIn Founder Rows ---
+
+function addFounderRow() {
+    const container = document.getElementById('founder-linkedin-fields');
+    const rows = container.querySelectorAll('.founder-linkedin-row');
+    const idx = rows.length;
+    const row = document.createElement('div');
+    row.className = 'founder-linkedin-row';
+    row.dataset.index = idx;
+    row.innerHTML = `
+        <input type="text" name="founder_names_li[]" placeholder="Founder name" class="founder-name-input">
+        <input type="url" name="founder_linkedin_urls[]" placeholder="https://www.linkedin.com/in/username/" class="founder-url-input">
+        <button type="button" class="btn-remove-founder" onclick="removeFounderRow(this)" title="Remove">&times;</button>
+    `;
+    container.appendChild(row);
+}
+
+function removeFounderRow(btn) {
+    const container = document.getElementById('founder-linkedin-fields');
+    const rows = container.querySelectorAll('.founder-linkedin-row');
+    if (rows.length <= 1) {
+        // Don't remove the last row — just clear it
+        rows[0].querySelector('.founder-name-input').value = '';
+        rows[0].querySelector('.founder-url-input').value = '';
+        return;
+    }
+    btn.closest('.founder-linkedin-row').remove();
 }
 
 

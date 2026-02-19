@@ -74,7 +74,8 @@ class ProgressWriter(io.TextIOBase):
             self.original.flush()
 
 
-def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, output_dir: str):
+def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, output_dir: str,
+             founder_linkedin_urls: dict = None, company_linkedin_url: str = None):
     """Run extraction in a background thread."""
     # Add project root to path so imports work
     project_root = str(Path(__file__).parent.parent)
@@ -95,6 +96,8 @@ def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, out
                 company_name=company_name,
                 model=model,
                 verbose=True,
+                founder_linkedin_urls=founder_linkedin_urls,
+                company_linkedin_url=company_linkedin_url,
             )
 
         # Save outputs
@@ -170,10 +173,12 @@ def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, out
         _semaphore.release()
 
 
-def start_job(job_id: str, dataroom_path: str, company_name: str, model: str, output_dir: str):
+def start_job(job_id: str, dataroom_path: str, company_name: str, model: str, output_dir: str,
+              founder_linkedin_urls: dict = None, company_linkedin_url: str = None):
     thread = threading.Thread(
         target=_run_job,
         args=(job_id, dataroom_path, company_name, model, output_dir),
+        kwargs={"founder_linkedin_urls": founder_linkedin_urls, "company_linkedin_url": company_linkedin_url},
         daemon=True,
     )
     thread.start()

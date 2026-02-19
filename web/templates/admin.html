@@ -28,8 +28,10 @@
                 <tr>
                     <th>Email</th>
                     <th>Name</th>
+                    <th>Access</th>
                     <th>Signed Up</th>
                     <th>Last Login</th>
+                    <th>Actions</th>
                 </tr>
             </thead>
             <tbody></tbody>
@@ -87,14 +89,22 @@ function renderUsers(users) {
         document.getElementById('users-table').style.display = 'none';
         return;
     }
-    tbody.innerHTML = users.map(u => `
+    tbody.innerHTML = users.map(u => {
+        const tier = u.access_tier || 'full';
+        const tierLabel = tier.charAt(0).toUpperCase() + tier.slice(1);
+        const upgradeBtn = tier !== 'full'
+            ? `<button class="btn btn-small" onclick="upgradeUser('${u.email}', this)">Upgrade</button>`
+            : '';
+        return `
         <tr>
             <td>${u.email}</td>
             <td>${u.name || '—'}</td>
+            <td><span class="badge badge-${tier === 'full' ? 'completed' : tier === 'pending' ? 'processing' : 'pending'}">${tierLabel}</span></td>
             <td>${u.created_at || '—'}</td>
             <td>${u.last_login || 'Never'}</td>
-        </tr>
-    `).join('');
+            <td>${upgradeBtn}</td>
+        </tr>`;
+    }).join('');
 }
 
 function renderJobs(jobs) {
@@ -114,6 +124,21 @@ function renderJobs(jobs) {
             <td>${j.completed_at || '—'}</td>
         </tr>
     `).join('');
+}
+
+function upgradeUser(email, btn) {
+    const key = sessionStorage.getItem('adminKey');
+    if (!key) return;
+    btn.disabled = true;
+    btn.textContent = '...';
+    fetch('/api/admin/upgrade', {
+        method: 'POST',
+        headers: { 'Authorization': key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email }),
+    })
+        .then(r => r.json())
+        .then(() => { btn.textContent = 'Done'; loadAdmin(); })
+        .catch(() => { btn.textContent = 'Error'; btn.disabled = false; });
 }
 
 // Allow Enter key to submit

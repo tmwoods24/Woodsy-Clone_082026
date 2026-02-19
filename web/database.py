@@ -3,7 +3,7 @@ import secrets
 import aiosqlite
 import sqlite3
 from datetime import datetime
-from web.config import DB_PATH, INVITE_CODE
+from web.config import DB_PATH, INVITE_CODE, DEMO_INVITE_CODE
 
 CREATE_JOBS_TABLE = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     name TEXT,
     created_at TEXT DEFAULT (datetime('now')),
-    last_login TEXT
+    last_login TEXT,
+    access_tier TEXT DEFAULT 'full'
 )
 """
 
@@ -51,7 +52,7 @@ async def init_db():
         await db.execute(CREATE_USERS_TABLE)
         await db.execute(CREATE_INVITE_CODES_TABLE)
         # Migrations for existing DBs
-        for col, table in [("last_login TEXT", "users")]:
+        for col, table in [("last_login TEXT", "users"), ("access_tier TEXT DEFAULT 'full'", "users")]:
             try:
                 await db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
             except Exception:
@@ -65,11 +66,11 @@ async def init_db():
 
 # --- Users ---
 
-async def create_user(email: str, password_hash: str, name: str = None):
+async def create_user(email: str, password_hash: str, name: str = None, access_tier: str = "full"):
     async with aiosqlite.connect(str(DB_PATH)) as db:
         await db.execute(
-            "INSERT INTO users (email, password_hash, name) VALUES (?, ?, ?)",
-            (email, password_hash, name),
+            "INSERT INTO users (email, password_hash, name, access_tier) VALUES (?, ?, ?, ?)",
+            (email, password_hash, name, access_tier),
         )
         await db.commit()
 
@@ -86,10 +87,27 @@ async def list_users() -> list[dict]:
     async with aiosqlite.connect(str(DB_PATH)) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT email, name, created_at, last_login FROM users ORDER BY created_at DESC"
+            "SELECT email, name, created_at, last_login, access_tier FROM users ORDER BY created_at DESC"
         ) as cursor:
             rows = await cursor.fetchall()
             return [dict(row) for row in rows]
+
+
+async def count_user_jobs(email: str) -> int:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with db.execute(
+            "SELECT COUNT(*) FROM jobs WHERE user_email = ?", (email,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return row[0] if row else 0
+
+
+async def update_user_tier(email: str, tier: str):
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "UPDATE users SET access_tier = ? WHERE email = ?", (tier, email)
+        )
+        await db.commit()
 
 
 async def get_user(email: str) -> dict | None:
@@ -111,8 +129,10 @@ async def create_invite_code() -> str:
 
 
 async def use_invite_code(code: str, email: str) -> bool:
-    # Static reusable invite code (configurable via INVITE_CODE env var)
+    # Static reusable invite codes
     if INVITE_CODE and code.strip().upper() == INVITE_CODE.upper():
+        return True
+    if DEMO_INVITE_CODE and code.strip().upper() == DEMO_INVITE_CODE.upper():
         return True
 
     # One-time DB-based invite codes still work as a fallback

@@ -106,6 +106,26 @@
 
         <div class="upload-hint-global">Supported file types: PDF, PPTX, DOCX, TXT, MD</div>
 
+        <div class="form-card">
+            <h3 class="linkedin-section-title">LinkedIn Profiles <span class="optional-tag">(Optional)</span></h3>
+            <p class="linkedin-section-desc">Providing LinkedIn URLs improves founder verification and adds company activity data to the enrichment report.</p>
+
+            <div class="form-group">
+                <label for="company_linkedin_url">Company LinkedIn Page</label>
+                <input type="url" id="company_linkedin_url" name="company_linkedin_url" placeholder="https://www.linkedin.com/company/acme-corp/">
+            </div>
+
+            <div id="founder-linkedin-fields">
+                <label class="founder-linkedin-label">Founder LinkedIn Profiles</label>
+                <div class="founder-linkedin-row" data-index="0">
+                    <input type="text" name="founder_names_li[]" placeholder="Founder name" class="founder-name-input">
+                    <input type="url" name="founder_linkedin_urls[]" placeholder="https://www.linkedin.com/in/username/" class="founder-url-input">
+                    <button type="button" class="btn-remove-founder" onclick="removeFounderRow(this)" title="Remove">&times;</button>
+                </div>
+            </div>
+            <button type="button" class="btn-add-founder" onclick="addFounderRow()">+ Add another founder</button>
+        </div>
+
         <button type="submit" class="btn btn-primary btn-full" id="submit-btn" disabled>
             Generate Memo
         </button>
