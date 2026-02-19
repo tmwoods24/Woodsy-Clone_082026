@@ -30,10 +30,14 @@ from schemas import (
     BusinessModel, RevenueModel, ProductTechnology, GTMStrategy,
     TractionMomentum, CompetitiveLandscape, MoatDefensibility,
     RisksOpenQuestions, Risk, RiskCategory, InvestmentFit,
-    Citation, SynthesisOutput, CrossSectionIssue
+    Citation, SynthesisOutput, CrossSectionIssue,
+    ShortFormMemo, ShortFormSection
 )
 from rag_setup import initialize_rag, RAGManager
 from specialist_prompts import SPECIALIST_PROMPTS
+from enrichment.manager import EnrichmentManager
+from enrichment.config import EnrichmentConfig, DEFAULT_ENRICHMENT_CONFIG
+from enrichment.schemas import EnrichmentResults
 
 
 # =============================================================================
@@ -496,7 +500,8 @@ def synthesize_memo(
     memo: InvestmentMemo,
     model: str = "gpt-4o",
     verbose: bool = True,
-    max_retries: int = 3
+    max_retries: int = 3,
+    enrichment_results: Optional[EnrichmentResults] = None
 ) -> SynthesisOutput:
     """
     Phase 2 synthesis: cross-reference all 10 specialist sections and produce
@@ -559,8 +564,16 @@ INSTRUCTIONS:
 3. Note any null fields in one section where another section contains relevant data.
 4. Generate additional questions for founders based on cross-section analysis.
 5. Provide a brief coherence assessment.
+6. If REAL-TIME ENRICHMENT DATA is provided below, embed relevant findings into the appropriate
+   section text fields as EXTERNAL: prefixed lines. See system prompt for formatting rules.
 
 Return ONLY valid JSON matching the SynthesisOutput schema."""
+
+    # Append enrichment context if available
+    if enrichment_results:
+        enrichment_context = enrichment_results.to_synthesis_context()
+        if enrichment_context:
+            prompt += f"\n\n{enrichment_context}"
 
     for attempt in range(max_retries):
         try:
@@ -634,6 +647,110 @@ def apply_synthesis(memo: InvestmentMemo, synthesis: SynthesisOutput, verbose: b
     return memo
 
 
+def generate_short_form_memo(
+    client,
+    memo: InvestmentMemo,
+    model: str = "gpt-4o",
+    verbose: bool = True,
+    max_retries: int = 3,
+) -> ShortFormMemo:
+    """
+    Generate a condensed 5-page short form memo from the full investment memo.
+
+    Runs AFTER synthesis so it has access to the complete, cross-referenced
+    memo including enrichment data and cross-section issues.
+
+    Args:
+        client: OpenAI or Anthropic client
+        memo: The fully synthesized InvestmentMemo
+        model: Model to use
+        verbose: Print progress
+        max_retries: Retry count for rate limits
+
+    Returns:
+        ShortFormMemo with condensed, decision-oriented content
+    """
+    from specialist_prompts import SHORT_FORM_PROMPT
+
+    is_anthropic = hasattr(client, "messages") and not hasattr(client, "chat")
+
+    # Serialize the full memo for the LLM
+    memo_json = memo.model_dump_json(indent=2)
+    schema_json = json.dumps(ShortFormMemo.model_json_schema(), indent=2)
+
+    prompt = f"""You are condensing a complete investment memo for {memo.company_name}.
+
+Below is the full investment memo with all 10 specialist sections, synthesis results,
+and any enrichment data. Your job is to extract the most decision-relevant findings
+into a concise 5-page brief.
+
+COMPANY: {memo.company_name}
+SECTOR: {memo.sector}
+STAGE: {memo.stage}
+
+=== FULL INVESTMENT MEMO ===
+
+{memo_json}
+
+=== END OF MEMO ===
+
+OUTPUT SCHEMA:
+{schema_json}
+
+INSTRUCTIONS:
+1. Write the company_snapshot as a clean 2-3 paragraph overview — no citations.
+2. Condense each of the 5 M's to exactly one sentence with specific data.
+3. For strengths: pick the 3-5 most investable findings from ANY section. Be specific.
+4. For concerns: pick the 3-5 most material risks. Prioritize discrepancies and contradictions.
+5. For market_position: condense market, competitive, and moat into one cohesive narrative.
+6. For next_steps: list the top 5-7 questions and recommended diligence steps.
+7. The investment_signal should be one honest sentence.
+
+Return ONLY valid JSON matching the ShortFormMemo schema."""
+
+    if verbose:
+        print(f"  [SHORT FORM] Generating condensed 5-page brief...")
+
+    for attempt in range(max_retries):
+        try:
+            if is_anthropic:
+                response = client.messages.create(
+                    model=model,
+                    max_tokens=8192,
+                    temperature=0.1,
+                    system=SHORT_FORM_PROMPT,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                raw = _extract_json_from_text(response.content[0].text)
+            else:
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": SHORT_FORM_PROMPT},
+                        {"role": "user", "content": prompt}
+                    ],
+                    response_format={"type": "json_object"},
+                    temperature=0.1
+                )
+                raw = json.loads(response.choices[0].message.content)
+
+            result = ShortFormMemo(**raw)
+            if verbose:
+                print(f"  [SHORT FORM] Brief generated successfully")
+            return result
+
+        except Exception as e:
+            if "rate_limit" in str(e).lower() or "429" in str(e) or "overloaded" in str(e).lower():
+                wait_time = 15 * (attempt + 1)
+                if verbose:
+                    print(f"    Short form rate limit hit, waiting {wait_time}s...")
+                time.sleep(wait_time)
+            else:
+                raise e
+
+    raise Exception(f"Short form generation failed after {max_retries} retries")
+
+
 def extract_full_memo(
     dataroom_path: str,
     company_name: str,
@@ -642,7 +759,9 @@ def extract_full_memo(
     use_rag: bool = True,
     top_k: int = 20,
     use_query_expansion: bool = True,
-    use_synthesis: bool = True
+    use_synthesis: bool = True,
+    use_enrichment: bool = True,
+    enrichment_config: Optional[EnrichmentConfig] = None
 ) -> InvestmentMemo:
     """
     Extract a complete investment memo from a data room.
@@ -891,6 +1010,26 @@ def extract_full_memo(
     )
 
     # =========================================================================
+    # STEP 2.5: REAL-TIME ENRICHMENT (optional)
+    # =========================================================================
+    enrichment_results = None
+    if use_enrichment:
+        if verbose:
+            print(f"\nStep 2.5: Running real-time enrichment (external data validation)...")
+
+        try:
+            config = enrichment_config or DEFAULT_ENRICHMENT_CONFIG
+            enrichment_mgr = EnrichmentManager(config=config)
+            enrichment_results = enrichment_mgr.run(memo, verbose=verbose)
+
+            # Store enrichment data on the memo for downstream use
+            memo.enrichment_data = enrichment_results.model_dump(mode="json")
+        except Exception as e:
+            if verbose:
+                print(f"  [WARN] Enrichment failed (memo still usable without it): {e}")
+            # Enrichment is best-effort — pipeline continues without it
+
+    # =========================================================================
     # PHASE 2: SYNTHESIS (optional)
     # =========================================================================
     if use_synthesis:
@@ -903,6 +1042,7 @@ def extract_full_memo(
                 memo=memo,
                 model=model,
                 verbose=verbose,
+                enrichment_results=enrichment_results,
             )
             memo = apply_synthesis(memo, synthesis, verbose=verbose)
         except Exception as e:
@@ -1008,6 +1148,26 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
             return 'N/A'
         return val.value if hasattr(val, 'value') else str(val)
 
+    # Helper to render EXTERNAL: lines from section summaries in markdown
+    def _md_external_lines(text):
+        if not text:
+            return ''
+        lines = []
+        for line in text.split('\n'):
+            stripped = line.strip()
+            if stripped.startswith('EXTERNAL:'):
+                content = stripped[len('EXTERNAL:'):].strip()
+                # Convert (Source: url) to markdown hyperlink
+                import re as _re3
+                source_match = _re3.search(r'\(Source:\s*(https?://[^\s)]+)\)\s*$', content)
+                if source_match:
+                    url = source_match.group(1)
+                    content = content[:source_match.start()].strip()
+                    lines.append(f"\n> **EXTERNAL:** {content} [(Source)]({url})\n")
+                else:
+                    lines.append(f"\n> **EXTERNAL:** {content}\n")
+        return ''.join(lines)
+
     # --- Section 2: Management Team ---
     try:
         md += f"""
@@ -1039,6 +1199,7 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
             md += "\n#### Source Discrepancies\n"
             for d in memo.management_team.discrepancies:
                 md += f"- {d}\n"
+        md += _md_external_lines(memo.management_team.summary)
     except Exception as e:
         md += f"\n---\n\n## 2. Management Team\n\n*[Section formatting failed: {e}]*\n"
 
@@ -1073,6 +1234,7 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
             md += "\n#### Source Discrepancies\n"
             for d in memo.market_opportunity.discrepancies:
                 md += f"- {d}\n"
+        md += _md_external_lines(memo.market_opportunity.summary)
     except Exception as e:
         md += f"\n---\n\n## 3. Market Opportunity\n\n*[Section formatting failed: {e}]*\n"
 
@@ -1099,6 +1261,7 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
             md += "\n#### Source Discrepancies\n"
             for d in memo.business_model.discrepancies:
                 md += f"- {d}\n"
+        md += _md_external_lines(memo.business_model.summary)
     except Exception as e:
         md += f"\n---\n\n## 4. Business Model\n\n*[Section formatting failed: {e}]*\n"
 
@@ -1127,6 +1290,7 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
             md += "\n#### Source Discrepancies\n"
             for d in memo.product_technology.discrepancies:
                 md += f"- {d}\n"
+        md += _md_external_lines(memo.product_technology.summary)
     except Exception as e:
         md += f"\n---\n\n## 4a. Product & Technology\n\n*[Section formatting failed: {e}]*\n"
 
@@ -1151,6 +1315,7 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
             md += "\n#### Source Discrepancies\n"
             for d in memo.gtm_strategy.discrepancies:
                 md += f"- {d}\n"
+        md += _md_external_lines(memo.gtm_strategy.summary)
     except Exception as e:
         md += f"\n---\n\n## 4b. Go-To-Market Strategy\n\n*[Section formatting failed: {e}]*\n"
 
@@ -1177,6 +1342,7 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
             md += "\n#### Source Discrepancies\n"
             for d in memo.traction_momentum.discrepancies:
                 md += f"- {d}\n"
+        md += _md_external_lines(memo.traction_momentum.summary)
     except Exception as e:
         md += f"\n---\n\n## 5. Traction & Momentum\n\n*[Section formatting failed: {e}]*\n"
 
@@ -1199,6 +1365,7 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
             md += "\n#### Source Discrepancies\n"
             for d in memo.competitive_landscape.discrepancies:
                 md += f"- {d}\n"
+        md += _md_external_lines(memo.competitive_landscape.summary)
     except Exception as e:
         md += f"\n---\n\n## 5a. Competitive Landscape\n\n*[Section formatting failed: {e}]*\n"
 
@@ -1223,6 +1390,7 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
             md += "\n#### Source Discrepancies\n"
             for d in memo.moat_defensibility.discrepancies:
                 md += f"- {d}\n"
+        md += _md_external_lines(memo.moat_defensibility.summary)
     except Exception as e:
         md += f"\n---\n\n## 6. Moat & Defensibility\n\n*[Section formatting failed: {e}]*\n"
 
@@ -1326,6 +1494,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
     from docx.oxml.ns import qn
     OLIVE_GREEN = RGBColor(0x4F, 0x6D, 0x28)
     CITATION_BLUE = RGBColor(0x1A, 0x55, 0x9E)
+    EXTERNAL_PURPLE = RGBColor(0x7B, 0x2D, 0x8B)
     for i in range(4):  # Heading 1, 2, 3, and Title (0)
         heading_style = doc.styles[f'Heading {i}'] if i > 0 else doc.styles['Title']
         heading_style.font.name = 'Avenir Next LT Pro Demi'
@@ -1469,6 +1638,66 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
                 p = doc.add_paragraph(style='List Bullet')
                 _add_text_with_citations(p, d)
 
+    def _add_external_line(text, source_url=None):
+        """Add an EXTERNAL: prefixed line in bold purple with optional (Source) hyperlink."""
+        from docx.oxml.ns import qn as _qn
+        from docx.oxml import OxmlElement
+
+        p = doc.add_paragraph()
+        # Bold purple "EXTERNAL: " prefix
+        run = p.add_run('EXTERNAL: ')
+        run.bold = True
+        run.font.color.rgb = EXTERNAL_PURPLE
+
+        # Body text in purple
+        run = p.add_run(text)
+        run.font.color.rgb = EXTERNAL_PURPLE
+
+        # Source hyperlink if URL provided
+        if source_url:
+            run = p.add_run(' ')
+            # Create hyperlink via oxml
+            r_id = doc.part.relate_to(
+                source_url,
+                'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink',
+                is_external=True
+            )
+            hyperlink = OxmlElement('w:hyperlink')
+            hyperlink.set(_qn('r:id'), r_id)
+            new_run = OxmlElement('w:r')
+            rPr = OxmlElement('w:rPr')
+            c = OxmlElement('w:color')
+            c.set(_qn('w:val'), '7B2D8B')
+            rPr.append(c)
+            u = OxmlElement('w:u')
+            u.set(_qn('w:val'), 'single')
+            rPr.append(u)
+            b = OxmlElement('w:b')
+            rPr.append(b)
+            new_run.append(rPr)
+            new_run_text = OxmlElement('w:t')
+            new_run_text.text = '(Source)'
+            new_run.append(new_run_text)
+            hyperlink.append(new_run)
+            p._element.append(hyperlink)
+
+    def _render_external_lines(text):
+        """Scan a text field for EXTERNAL: lines and render them in bold purple."""
+        if not text:
+            return
+        for line in text.split('\n'):
+            stripped = line.strip()
+            if stripped.startswith('EXTERNAL:'):
+                content = stripped[len('EXTERNAL:'):].strip()
+                # Extract (Source: url) if present
+                source_url = None
+                import re as _re2
+                source_match = _re2.search(r'\(Source:\s*(https?://[^\s)]+)\)\s*$', content)
+                if source_match:
+                    source_url = source_match.group(1)
+                    content = content[:source_match.start()].strip()
+                _add_external_line(content, source_url)
+
     # Executive summary: strip citations for a clean, concise overview
     add_labeled_para('One-liner', _strip_citations(memo.executive_summary.one_liner))
     add_labeled_para('Problem & Urgency', _strip_citations(memo.executive_summary.problem_and_urgency))
@@ -1547,6 +1776,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
             add_labeled_para('Team Gaps', _safe_join_docx(memo.management_team.team_gaps))
         add_labeled_para('Summary', memo.management_team.summary)
         add_discrepancies(memo.management_team.discrepancies)
+        _render_external_lines(memo.management_team.summary)
     except Exception as e:
         _section_failed('2. Management Team', e)
 
@@ -1580,6 +1810,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Realism Check', sizing.realism_check if hasattr(sizing, 'realism_check') else None)
         add_labeled_para('Summary', memo.market_opportunity.summary)
         add_discrepancies(memo.market_opportunity.discrepancies)
+        _render_external_lines(memo.market_opportunity.summary)
     except Exception as e:
         _section_failed('3. Market Opportunity', e)
 
@@ -1593,6 +1824,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Gross Margin Profile', memo.business_model.gross_margin_profile)
         add_labeled_para('Summary', memo.business_model.summary)
         add_discrepancies(memo.business_model.discrepancies)
+        _render_external_lines(memo.business_model.summary)
     except Exception as e:
         _section_failed('4. Business Model', e)
 
@@ -1607,6 +1839,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Manufacturability', memo.product_technology.manufacturability)
         add_labeled_para('Summary', memo.product_technology.summary)
         add_discrepancies(memo.product_technology.discrepancies)
+        _render_external_lines(memo.product_technology.summary)
     except Exception as e:
         _section_failed('4a. Product & Technology', e)
 
@@ -1619,6 +1852,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Sales Cycle Length', memo.gtm_strategy.sales_cycle_length)
         add_labeled_para('Summary', memo.gtm_strategy.summary)
         add_discrepancies(memo.gtm_strategy.discrepancies)
+        _render_external_lines(memo.gtm_strategy.summary)
     except Exception as e:
         _section_failed('4b. Go-To-Market Strategy', e)
 
@@ -1634,6 +1868,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
             add_labeled_para('Fundraising History', _safe_join_docx(memo.traction_momentum.fundraising_history))
         add_labeled_para('Summary', memo.traction_momentum.summary)
         add_discrepancies(memo.traction_momentum.discrepancies)
+        _render_external_lines(memo.traction_momentum.summary)
     except Exception as e:
         _section_failed('5. Traction & Momentum', e)
 
@@ -1645,6 +1880,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Differentiation Type', memo.competitive_landscape.differentiation_type)
         add_labeled_para('Summary', memo.competitive_landscape.summary)
         add_discrepancies(memo.competitive_landscape.discrepancies)
+        _render_external_lines(memo.competitive_landscape.summary)
     except Exception as e:
         _section_failed('5a. Competitive Landscape', e)
 
@@ -1657,6 +1893,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         add_labeled_para('Moat Strength Trajectory', memo.moat_defensibility.moat_strength_trajectory)
         add_labeled_para('Summary', memo.moat_defensibility.summary)
         add_discrepancies(memo.moat_defensibility.discrepancies)
+        _render_external_lines(memo.moat_defensibility.summary)
     except Exception as e:
         _section_failed('6. Moat & Defensibility', e)
 
@@ -1724,6 +1961,653 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         doc.add_paragraph(source, style='List Bullet')
 
     # Save the document
+    doc.save(output_path)
+    return output_path
+
+
+# =============================================================================
+# COMPANION FILE FORMATTERS
+# =============================================================================
+
+def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_path: str) -> str:
+    """
+    Format the short form memo as a professional 5-page Word document.
+
+    Args:
+        short_form: The ShortFormMemo from LLM condensation
+        company_name: Company name for the title
+        output_path: Path to save the .docx file
+
+    Returns:
+        Path to the saved file
+    """
+    from docx import Document
+    from docx.shared import Inches, Pt, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+
+    doc = Document()
+
+    OLIVE_GREEN = RGBColor(0x4F, 0x6D, 0x28)
+
+    # Page margins
+    for section in doc.sections:
+        section.top_margin = Inches(1)
+        section.bottom_margin = Inches(1)
+        section.left_margin = Inches(1)
+        section.right_margin = Inches(1)
+
+    # Styles
+    style = doc.styles['Normal']
+    style.font.name = 'Avenir Next LT Pro'
+    style.font.size = Pt(11)
+
+    for i in range(4):
+        hs = doc.styles[f'Heading {i}'] if i > 0 else doc.styles['Title']
+        hs.font.name = 'Avenir Next LT Pro Demi'
+        hs.font.color.rgb = OLIVE_GREEN
+        hs.element.rPr.rFonts.set(qn('w:ascii'), 'Avenir Next LT Pro Demi')
+        hs.element.rPr.rFonts.set(qn('w:hAnsi'), 'Avenir Next LT Pro Demi')
+
+    # Title
+    title = doc.add_heading(f'Investment Brief: {company_name}', level=0)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    for run in title.runs:
+        run.font.name = 'Avenir Next LT Pro Demi'
+        run.font.color.rgb = OLIVE_GREEN
+
+    # Subtitle
+    subtitle = doc.add_paragraph()
+    subtitle.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = subtitle.add_run('Short Form \u2014 5-Page Summary')
+    run.italic = True
+    run.font.size = Pt(12)
+    subtitle.add_run(f'\nPrepared: {short_form.date_prepared}')
+
+    doc.add_paragraph()  # Spacer
+
+    # Company Snapshot
+    doc.add_heading('Company Snapshot', level=1)
+    for para_text in short_form.company_snapshot.split('\n\n'):
+        if para_text.strip():
+            doc.add_paragraph(para_text.strip())
+
+    # 5 M's Table
+    doc.add_heading("The 5 M\u2019s at a Glance", level=2)
+    table = doc.add_table(rows=6, cols=2)
+    table.style = 'Table Grid'
+    for row in table.rows:
+        row.cells[0].width = Inches(1.5)
+        row.cells[1].width = Inches(5)
+
+    hdr = table.rows[0].cells
+    hdr[0].text = 'M'
+    hdr[1].text = 'Summary'
+    for cell in hdr:
+        cell.paragraphs[0].runs[0].bold = True
+
+    ms = short_form.five_ms_summary
+    if isinstance(ms, FiveMsSummary):
+        ms_data = [
+            ('Management', ms.management_team),
+            ('Market', ms.market_size),
+            ('Model', ms.model),
+            ('Momentum', ms.momentum),
+            ('Moat', ms.moat),
+        ]
+    else:
+        ms_data = [('Management', 'N/A'), ('Market', 'N/A'), ('Model', 'N/A'),
+                    ('Momentum', 'N/A'), ('Moat', 'N/A')]
+
+    for i, (name, value) in enumerate(ms_data, start=1):
+        table.rows[i].cells[0].text = name
+        table.rows[i].cells[1].text = str(value) if value else 'N/A'
+
+    # Strengths
+    doc.add_heading(short_form.strengths.heading, level=1)
+    for para_text in short_form.strengths.content.split('\n\n'):
+        if para_text.strip():
+            doc.add_paragraph(para_text.strip())
+
+    # Concerns
+    doc.add_heading(short_form.concerns.heading, level=1)
+    for para_text in short_form.concerns.content.split('\n\n'):
+        if para_text.strip():
+            doc.add_paragraph(para_text.strip())
+
+    # Market Position
+    doc.add_heading(short_form.market_position.heading, level=1)
+    for para_text in short_form.market_position.content.split('\n\n'):
+        if para_text.strip():
+            doc.add_paragraph(para_text.strip())
+
+    # Next Steps
+    doc.add_heading(short_form.next_steps.heading, level=1)
+    for para_text in short_form.next_steps.content.split('\n\n'):
+        if para_text.strip():
+            doc.add_paragraph(para_text.strip())
+
+    # Investment Signal
+    doc.add_paragraph()  # Spacer
+    signal_para = doc.add_paragraph()
+    run = signal_para.add_run('Investment Signal: ')
+    run.bold = True
+    run.font.color.rgb = OLIVE_GREEN
+    run = signal_para.add_run(short_form.investment_signal)
+    run.italic = True
+
+    doc.save(output_path)
+    return output_path
+
+
+def format_discrepancy_tracker_docx(memo: InvestmentMemo, output_path: str) -> str:
+    """
+    Generate a standalone discrepancy tracking DOCX from the memo.
+
+    Collects all section-level discrepancies, cross-section issues,
+    and enrichment discrepancies into one document.
+
+    Args:
+        memo: The fully synthesized InvestmentMemo
+        output_path: Path to save the .docx file
+
+    Returns:
+        Path to the saved file
+    """
+    from docx import Document
+    from docx.shared import Inches, Pt, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.oxml.ns import qn
+
+    doc = Document()
+
+    OLIVE_GREEN = RGBColor(0x4F, 0x6D, 0x28)
+    DISCREPANCY_RED = RGBColor(0xCC, 0x00, 0x00)
+
+    # Page margins
+    for section in doc.sections:
+        section.top_margin = Inches(1)
+        section.bottom_margin = Inches(1)
+        section.left_margin = Inches(1)
+        section.right_margin = Inches(1)
+
+    # Styles
+    style = doc.styles['Normal']
+    style.font.name = 'Avenir Next LT Pro'
+    style.font.size = Pt(11)
+
+    for i in range(4):
+        hs = doc.styles[f'Heading {i}'] if i > 0 else doc.styles['Title']
+        hs.font.name = 'Avenir Next LT Pro Demi'
+        hs.font.color.rgb = OLIVE_GREEN
+        hs.element.rPr.rFonts.set(qn('w:ascii'), 'Avenir Next LT Pro Demi')
+        hs.element.rPr.rFonts.set(qn('w:hAnsi'), 'Avenir Next LT Pro Demi')
+
+    # Title
+    title = doc.add_heading(f'Discrepancy Report: {memo.company_name}', level=0)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    for run in title.runs:
+        run.font.name = 'Avenir Next LT Pro Demi'
+        run.font.color.rgb = OLIVE_GREEN
+
+    header_para = doc.add_paragraph()
+    header_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    header_para.add_run(f'Prepared: {memo.date_prepared}\n')
+    header_para.add_run(f'Prepared by: {memo.prepared_by}')
+
+    doc.add_paragraph()  # Spacer
+
+    total_discrepancies = 0
+    sections_with_discrepancies = []
+
+    # Section 1: Section-Level Discrepancies
+    doc.add_heading('I. Section-Level Discrepancies', level=1)
+
+    section_map = [
+        ('Management Team', memo.management_team),
+        ('Market Opportunity', memo.market_opportunity),
+        ('Business Model', memo.business_model),
+        ('Product & Technology', memo.product_technology),
+        ('Go-To-Market Strategy', memo.gtm_strategy),
+        ('Traction & Momentum', memo.traction_momentum),
+        ('Competitive Landscape', memo.competitive_landscape),
+        ('Moat & Defensibility', memo.moat_defensibility),
+    ]
+
+    any_section_discrepancies = False
+    for section_name, section_obj in section_map:
+        discrepancies = getattr(section_obj, 'discrepancies', None) or []
+        if discrepancies:
+            any_section_discrepancies = True
+            sections_with_discrepancies.append(section_name)
+            total_discrepancies += len(discrepancies)
+
+            heading = doc.add_heading(section_name, level=2)
+            for run in heading.runs:
+                run.font.color.rgb = DISCREPANCY_RED
+
+            for d in discrepancies:
+                p = doc.add_paragraph(style='List Bullet')
+                p.add_run(str(d))
+
+    if not any_section_discrepancies:
+        p = doc.add_paragraph()
+        run = p.add_run('No section-level discrepancies were identified between source materials.')
+        run.italic = True
+
+    # Section 2: Cross-Section Issues
+    doc.add_heading('II. Cross-Section Issues', level=1)
+
+    if memo.cross_section_issues:
+        p = doc.add_paragraph()
+        run = p.add_run('Identified by synthesis agent after comparing all specialist sections side-by-side.')
+        run.italic = True
+
+        table = doc.add_table(rows=1, cols=4)
+        table.style = 'Table Grid'
+
+        hdr = table.rows[0].cells
+        hdr[0].text = 'Type'
+        hdr[1].text = 'Sections'
+        hdr[2].text = 'Description'
+        hdr[3].text = 'Recommendation'
+        for cell in hdr:
+            cell.paragraphs[0].runs[0].bold = True
+            cell.width = Inches(1.5)
+        hdr[0].width = Inches(1)
+
+        for issue in memo.cross_section_issues:
+            row = table.add_row().cells
+            issue_type = issue.issue_type if hasattr(issue, 'issue_type') else 'unknown'
+            row[0].text = str(issue_type).upper()
+            sections_list = issue.sections_involved if hasattr(issue, 'sections_involved') else []
+            row[1].text = ' / '.join(str(s) for s in sections_list)
+            row[2].text = str(issue.description)
+            row[3].text = str(issue.recommendation) if hasattr(issue, 'recommendation') and issue.recommendation else ''
+
+        total_discrepancies += len(memo.cross_section_issues)
+    else:
+        p = doc.add_paragraph()
+        run = p.add_run('No cross-section issues were identified.')
+        run.italic = True
+
+    # Section 3: Enrichment Discrepancies
+    doc.add_heading('III. Enrichment Discrepancies', level=1)
+
+    enrichment_discrepancy_count = 0
+    if memo.enrichment_data:
+        # Founder verification discrepancies
+        founder_verifications = memo.enrichment_data.get('founder_verifications', [])
+        founder_discreps = []
+        for fv in founder_verifications:
+            discreps = fv.get('discrepancies_with_memo', [])
+            if discreps:
+                founder_discreps.append((fv.get('founder_name', 'Unknown'), discreps))
+
+        if founder_discreps:
+            doc.add_heading('Founder Verification Mismatches', level=2)
+            for founder_name, discreps in founder_discreps:
+                p = doc.add_paragraph()
+                p.add_run(f'{founder_name}: ').bold = True
+                for d in discreps:
+                    doc.add_paragraph(str(d), style='List Bullet')
+                    enrichment_discrepancy_count += 1
+
+        # Market validation contradictions
+        market_validations = memo.enrichment_data.get('market_validations', [])
+        contradictions = [mv for mv in market_validations if mv.get('supports_memo') is False]
+
+        if contradictions:
+            doc.add_heading('Market Claim Contradictions', level=2)
+            for mv in contradictions:
+                p = doc.add_paragraph(style='List Bullet')
+                topic = mv.get('topic', 'Unknown')
+                finding = mv.get('finding', '')
+                memo_claim = mv.get('memo_claim', '')
+                p.add_run(f'{topic}: ').bold = True
+                p.add_run(finding)
+                if memo_claim:
+                    sub_p = doc.add_paragraph()
+                    sub_p.paragraph_format.left_indent = Inches(0.5)
+                    run = sub_p.add_run(f'Memo claimed: {memo_claim}')
+                    run.italic = True
+                enrichment_discrepancy_count += 1
+
+        if not founder_discreps and not contradictions:
+            p = doc.add_paragraph()
+            run = p.add_run('No enrichment-sourced discrepancies found.')
+            run.italic = True
+    else:
+        p = doc.add_paragraph()
+        run = p.add_run('No enrichment data available for this memo.')
+        run.italic = True
+
+    total_discrepancies += enrichment_discrepancy_count
+
+    # Section 4: Summary
+    doc.add_heading('IV. Summary', level=1)
+
+    summary_table = doc.add_table(rows=4, cols=2)
+    summary_table.style = 'Table Grid'
+
+    rows_data = [
+        ('Total discrepancies', str(total_discrepancies)),
+        ('Sections with discrepancies', ', '.join(sections_with_discrepancies) if sections_with_discrepancies else 'None'),
+        ('Cross-section issues', str(len(memo.cross_section_issues))),
+        ('Enrichment discrepancies', str(enrichment_discrepancy_count)),
+    ]
+    for i, (label, value) in enumerate(rows_data):
+        summary_table.rows[i].cells[0].text = label
+        summary_table.rows[i].cells[0].paragraphs[0].runs[0].bold = True
+        summary_table.rows[i].cells[1].text = value
+
+    doc.save(output_path)
+    return output_path
+
+
+def format_enrichment_report_docx(memo: InvestmentMemo, output_path: str) -> str:
+    """
+    Generate a standalone enrichment/real-time data DOCX from the memo.
+
+    Formats enrichment_data dict into a professional report showing
+    all external data gathered during the enrichment step.
+
+    Args:
+        memo: The InvestmentMemo with enrichment_data populated
+        output_path: Path to save the .docx file
+
+    Returns:
+        Path to the saved file
+    """
+    from docx import Document
+    from docx.shared import Inches, Pt, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+
+    doc = Document()
+
+    OLIVE_GREEN = RGBColor(0x4F, 0x6D, 0x28)
+    EXTERNAL_PURPLE = RGBColor(0x7B, 0x2D, 0x8B)
+
+    # Page margins
+    for section in doc.sections:
+        section.top_margin = Inches(1)
+        section.bottom_margin = Inches(1)
+        section.left_margin = Inches(1)
+        section.right_margin = Inches(1)
+
+    # Styles
+    style = doc.styles['Normal']
+    style.font.name = 'Avenir Next LT Pro'
+    style.font.size = Pt(11)
+
+    for i in range(4):
+        hs = doc.styles[f'Heading {i}'] if i > 0 else doc.styles['Title']
+        hs.font.name = 'Avenir Next LT Pro Demi'
+        hs.font.color.rgb = OLIVE_GREEN
+        hs.element.rPr.rFonts.set(qn('w:ascii'), 'Avenir Next LT Pro Demi')
+        hs.element.rPr.rFonts.set(qn('w:hAnsi'), 'Avenir Next LT Pro Demi')
+
+    def _add_hyperlink(paragraph, text, url):
+        """Add a purple hyperlink to a paragraph."""
+        r_id = doc.part.relate_to(
+            url,
+            'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink',
+            is_external=True
+        )
+        hyperlink = OxmlElement('w:hyperlink')
+        hyperlink.set(qn('r:id'), r_id)
+        new_run = OxmlElement('w:r')
+        rPr = OxmlElement('w:rPr')
+        c = OxmlElement('w:color')
+        c.set(qn('w:val'), '7B2D8B')
+        rPr.append(c)
+        u = OxmlElement('w:u')
+        u.set(qn('w:val'), 'single')
+        rPr.append(u)
+        new_run.append(rPr)
+        run_text = OxmlElement('w:t')
+        run_text.text = text
+        new_run.append(run_text)
+        hyperlink.append(new_run)
+        paragraph._element.append(hyperlink)
+
+    def _labeled(label, value, bold_label=True):
+        p = doc.add_paragraph()
+        p.add_run(f'{label}: ').bold = bold_label
+        p.add_run(str(value) if value else 'N/A')
+        return p
+
+    # Title
+    title = doc.add_heading(f'External Data Report: {memo.company_name}', level=0)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    for run in title.runs:
+        run.font.name = 'Avenir Next LT Pro Demi'
+        run.font.color.rgb = OLIVE_GREEN
+
+    header_para = doc.add_paragraph()
+    header_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    header_para.add_run(f'Prepared: {memo.date_prepared}\n')
+    header_para.add_run(f'Prepared by: {memo.prepared_by}')
+
+    # Check if enrichment data exists
+    if not memo.enrichment_data:
+        doc.add_paragraph()
+        p = doc.add_paragraph()
+        run = p.add_run('No enrichment data available. Enrichment was either disabled or failed during extraction.')
+        run.italic = True
+        doc.save(output_path)
+        return output_path
+
+    data = memo.enrichment_data
+
+    # Providers used
+    providers_used = data.get('providers_used', [])
+    providers_failed = data.get('providers_failed', [])
+    if providers_used:
+        p = doc.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.add_run(f'Providers: {", ".join(providers_used)}')
+        if providers_failed:
+            p.add_run(f'  |  Failed: {", ".join(providers_failed)}')
+
+    doc.add_paragraph()  # Spacer
+
+    # Section 1: Founder Verifications
+    founder_verifications = data.get('founder_verifications', [])
+    if founder_verifications:
+        doc.add_heading('1. Founder Verifications', level=1)
+        for fv in founder_verifications:
+            doc.add_heading(fv.get('founder_name', 'Unknown Founder'), level=2)
+            if fv.get('current_title') or fv.get('current_company'):
+                _labeled('Current Role', f"{fv.get('current_title', 'N/A')} at {fv.get('current_company', 'N/A')}")
+            if fv.get('education'):
+                _labeled('Education', ', '.join(fv['education']))
+            if fv.get('prior_companies'):
+                _labeled('Prior Companies', ', '.join(fv['prior_companies']))
+            if fv.get('notable_achievements'):
+                _labeled('Notable Achievements', ', '.join(fv['notable_achievements']))
+            if fv.get('verification_summary'):
+                _labeled('Summary', fv['verification_summary'])
+            if fv.get('discrepancies_with_memo'):
+                p = doc.add_paragraph()
+                run = p.add_run('Discrepancies with memo:')
+                run.bold = True
+                run.font.color.rgb = RGBColor(0xCC, 0x00, 0x00)
+                for d in fv['discrepancies_with_memo']:
+                    doc.add_paragraph(str(d), style='List Bullet')
+
+            # Confidence and source
+            confidence = fv.get('confidence', 'MEDIUM')
+            p = doc.add_paragraph()
+            run = p.add_run(f'Confidence: {confidence}')
+            run.font.color.rgb = EXTERNAL_PURPLE
+            run.font.size = Pt(9)
+            if fv.get('raw_source_url'):
+                p.add_run('  |  ')
+                _add_hyperlink(p, 'Source', fv['raw_source_url'])
+
+    # Section 2: Competitor Intelligence
+    competitor_funding = data.get('competitor_funding', [])
+    if competitor_funding:
+        doc.add_heading('2. Competitor Intelligence', level=1)
+        for cf in competitor_funding:
+            doc.add_heading(cf.get('competitor_name', 'Unknown Competitor'), level=2)
+            if cf.get('total_funding'):
+                _labeled('Total Funding', cf['total_funding'])
+            if cf.get('last_round_type') or cf.get('last_round_amount'):
+                round_info = f"{cf.get('last_round_type', 'N/A')} — {cf.get('last_round_amount', 'N/A')}"
+                if cf.get('last_round_date'):
+                    round_info += f" ({cf['last_round_date']})"
+                _labeled('Last Round', round_info)
+            if cf.get('key_investors'):
+                _labeled('Key Investors', ', '.join(cf['key_investors']))
+            if cf.get('valuation'):
+                _labeled('Valuation', cf['valuation'])
+            if cf.get('employee_count'):
+                _labeled('Employees', cf['employee_count'])
+            if cf.get('headquarters'):
+                _labeled('HQ', cf['headquarters'])
+
+            confidence = cf.get('confidence', 'MEDIUM')
+            p = doc.add_paragraph()
+            run = p.add_run(f'Confidence: {confidence}')
+            run.font.color.rgb = EXTERNAL_PURPLE
+            run.font.size = Pt(9)
+            if cf.get('raw_source_url'):
+                p.add_run('  |  ')
+                _add_hyperlink(p, 'Source', cf['raw_source_url'])
+
+    # Section 3: Patent Landscape
+    patent_landscape = data.get('patent_landscape')
+    if patent_landscape:
+        doc.add_heading('3. Patent Landscape', level=1)
+        _labeled('Search Query', patent_landscape.get('search_query', 'N/A'))
+        _labeled('Total Patents Found', str(patent_landscape.get('total_patents_found', 0)))
+
+        company_patents = patent_landscape.get('company_patents', [])
+        if company_patents:
+            doc.add_heading('Company Patents', level=2)
+            table = doc.add_table(rows=1, cols=4)
+            table.style = 'Table Grid'
+            hdr = table.rows[0].cells
+            for cell, text in zip(hdr, ['Number', 'Title', 'Status', 'Filing Date']):
+                cell.text = text
+                cell.paragraphs[0].runs[0].bold = True
+            for pat in company_patents:
+                row = table.add_row().cells
+                row[0].text = pat.get('patent_number', 'N/A') or 'N/A'
+                row[1].text = pat.get('title', 'N/A')
+                row[2].text = pat.get('status', 'unknown')
+                row[3].text = pat.get('filing_date', 'N/A') or 'N/A'
+
+        competitor_patents = patent_landscape.get('competitor_patents', [])
+        if competitor_patents:
+            doc.add_heading('Competitor Patents', level=2)
+            table = doc.add_table(rows=1, cols=4)
+            table.style = 'Table Grid'
+            hdr = table.rows[0].cells
+            for cell, text in zip(hdr, ['Number', 'Title', 'Assignee', 'Filing Date']):
+                cell.text = text
+                cell.paragraphs[0].runs[0].bold = True
+            for pat in competitor_patents:
+                row = table.add_row().cells
+                row[0].text = pat.get('patent_number', 'N/A') or 'N/A'
+                row[1].text = pat.get('title', 'N/A')
+                row[2].text = pat.get('assignee', 'N/A') or 'N/A'
+                row[3].text = pat.get('filing_date', 'N/A') or 'N/A'
+
+        if patent_landscape.get('landscape_summary'):
+            _labeled('Summary', patent_landscape['landscape_summary'])
+
+    # Section 4: SEC Filing Validation
+    sec_filings = data.get('sec_filings', [])
+    if sec_filings:
+        doc.add_heading('4. SEC Filing Validation', level=1)
+        table = doc.add_table(rows=1, cols=5)
+        table.style = 'Table Grid'
+        hdr = table.rows[0].cells
+        for cell, text in zip(hdr, ['Company', 'CIK', 'Ticker', 'Filing Type', 'Filing Date']):
+            cell.text = text
+            cell.paragraphs[0].runs[0].bold = True
+        for sf in sec_filings:
+            row = table.add_row().cells
+            row[0].text = sf.get('company_name', 'N/A')
+            row[1].text = sf.get('cik', 'N/A') or 'N/A'
+            row[2].text = sf.get('ticker', 'N/A') or 'N/A'
+            row[3].text = sf.get('filing_type', 'N/A') or 'N/A'
+            row[4].text = sf.get('filing_date', 'N/A') or 'N/A'
+
+    # Section 5: Market Validations
+    market_validations = data.get('market_validations', [])
+    if market_validations:
+        doc.add_heading('5. Market Validations', level=1)
+        for mv in market_validations:
+            p = doc.add_paragraph()
+            p.add_run(f"{mv.get('topic', 'Unknown')}: ").bold = True
+            p.add_run(mv.get('finding', 'N/A'))
+
+            verdict = mv.get('supports_memo')
+            if verdict is True:
+                verdict_text = 'SUPPORTS memo claim'
+                verdict_color = OLIVE_GREEN
+            elif verdict is False:
+                verdict_text = 'CONTRADICTS memo claim'
+                verdict_color = RGBColor(0xCC, 0x00, 0x00)
+            else:
+                verdict_text = 'NEUTRAL'
+                verdict_color = RGBColor(0x66, 0x66, 0x66)
+
+            p2 = doc.add_paragraph()
+            p2.paragraph_format.left_indent = Inches(0.25)
+            run = p2.add_run(f'Verdict: {verdict_text}')
+            run.bold = True
+            run.font.color.rgb = verdict_color
+
+            if mv.get('memo_claim'):
+                p3 = doc.add_paragraph()
+                p3.paragraph_format.left_indent = Inches(0.25)
+                run = p3.add_run(f'Memo claimed: {mv["memo_claim"]}')
+                run.italic = True
+
+            if mv.get('raw_source_url'):
+                p4 = doc.add_paragraph()
+                p4.paragraph_format.left_indent = Inches(0.25)
+                _add_hyperlink(p4, 'Source', mv['raw_source_url'])
+
+    # Section 6: Company News
+    company_news = data.get('company_news', [])
+    if company_news:
+        doc.add_heading('6. Company News', level=1)
+        for news in company_news:
+            p = doc.add_paragraph()
+            p.add_run(news.get('headline', 'No headline')).bold = True
+            if news.get('date'):
+                p.add_run(f'  ({news["date"]})')
+            doc.add_paragraph(news.get('summary', 'N/A'))
+            if news.get('relevance'):
+                p2 = doc.add_paragraph()
+                p2.paragraph_format.left_indent = Inches(0.25)
+                run = p2.add_run(f'Relevance: {news["relevance"]}')
+                run.italic = True
+            if news.get('url'):
+                p3 = doc.add_paragraph()
+                p3.paragraph_format.left_indent = Inches(0.25)
+                _add_hyperlink(p3, 'Source', news['url'])
+
+    # Metadata footer
+    doc.add_page_break()
+    doc.add_heading('Metadata', level=1)
+    total_calls = data.get('total_api_calls', 0)
+    total_time = data.get('total_enrichment_time_seconds', 0)
+    _labeled('Total API Calls', str(total_calls))
+    _labeled('Enrichment Time', f'{total_time:.1f}s' if isinstance(total_time, (int, float)) else str(total_time))
+    _labeled('Providers Used', ', '.join(providers_used) if providers_used else 'None')
+    if providers_failed:
+        _labeled('Providers Failed', ', '.join(providers_failed))
+
     doc.save(output_path)
     return output_path
 
@@ -1822,3 +2706,32 @@ if __name__ == "__main__":
     docx_path = output_dir / f"{company_name.lower()}_memo.docx"
     format_memo_docx(memo, str(docx_path))
     print(f"Word document saved to: {docx_path}")
+
+    # === Companion Files ===
+    name = company_name.lower().replace(" ", "_")
+
+    # Short Form Memo
+    try:
+        client = OpenAI()
+        short_form = generate_short_form_memo(client, memo)
+        short_path = output_dir / f"{name}_short_memo.docx"
+        format_short_form_docx(short_form, company_name, str(short_path))
+        print(f"Short form memo saved to: {short_path}")
+    except Exception as e:
+        print(f"Short form generation failed: {e}")
+
+    # Discrepancy Tracker
+    try:
+        disc_path = output_dir / f"{name}_discrepancies.docx"
+        format_discrepancy_tracker_docx(memo, str(disc_path))
+        print(f"Discrepancy tracker saved to: {disc_path}")
+    except Exception as e:
+        print(f"Discrepancy tracker failed: {e}")
+
+    # Enrichment Report
+    try:
+        enrich_path = output_dir / f"{name}_enrichment.docx"
+        format_enrichment_report_docx(memo, str(enrich_path))
+        print(f"Enrichment report saved to: {enrich_path}")
+    except Exception as e:
+        print(f"Enrichment report failed: {e}")

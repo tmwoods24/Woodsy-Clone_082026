@@ -62,6 +62,8 @@ class ProgressWriter(io.TextIOBase):
             update_job_sync(self.job_id, current_step="Running synthesis agent", progress_pct=87)
         elif "Memo extraction complete" in text:
             update_job_sync(self.job_id, current_step="Finalizing memo", progress_pct=90)
+        elif "SHORT FORM" in text or "companion" in text.lower():
+            update_job_sync(self.job_id, current_step="Generating companion files", progress_pct=93)
 
         return len(text)
 
@@ -113,6 +115,38 @@ def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, out
         # DOCX
         docx_path = out / f"{name}_memo.docx"
         format_memo_docx(memo, str(docx_path))
+
+        # === COMPANION FILES ===
+        update_job_sync(job_id, current_step="Generating companion files", progress_pct=93)
+
+        # Short Form Memo (requires LLM call)
+        try:
+            from extract_memo import generate_short_form_memo, format_short_form_docx
+            if model.startswith("claude-"):
+                import anthropic
+                llm_client = anthropic.Anthropic()
+            else:
+                from openai import OpenAI
+                llm_client = OpenAI()
+
+            short_form = generate_short_form_memo(llm_client, memo, model=model)
+            format_short_form_docx(short_form, company_name, str(out / f"{name}_short_memo.docx"))
+        except Exception as e:
+            print(f"  [WARN] Short form generation failed: {e}")
+
+        # Discrepancy Tracker (no LLM call)
+        try:
+            from extract_memo import format_discrepancy_tracker_docx
+            format_discrepancy_tracker_docx(memo, str(out / f"{name}_discrepancies.docx"))
+        except Exception as e:
+            print(f"  [WARN] Discrepancy tracker failed: {e}")
+
+        # Enrichment Report (no LLM call)
+        try:
+            from extract_memo import format_enrichment_report_docx
+            format_enrichment_report_docx(memo, str(out / f"{name}_enrichment.docx"))
+        except Exception as e:
+            print(f"  [WARN] Enrichment report failed: {e}")
 
         update_job_sync(
             job_id,

@@ -196,24 +196,29 @@ async def download_result(request: Request, job_id: str, fmt: str):
     output_dir = Path(job["output_dir"])
     name = job["company_name"].lower().replace(" ", "_")
 
-    ext_map = {"docx": ".docx", "json": ".json", "md": ".md"}
-    if fmt not in ext_map:
-        raise HTTPException(status_code=400, detail=f"Invalid format. Use: {', '.join(ext_map)}")
+    DOCX_MEDIA = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
-    file_path = output_dir / f"{name}_memo{ext_map[fmt]}"
+    file_map = {
+        "docx": (f"{name}_memo.docx", DOCX_MEDIA),
+        "json": (f"{name}_memo.json", "application/json"),
+        "md": (f"{name}_memo.md", "text/markdown"),
+        "short_memo": (f"{name}_short_memo.docx", DOCX_MEDIA),
+        "discrepancies": (f"{name}_discrepancies.docx", DOCX_MEDIA),
+        "enrichment": (f"{name}_enrichment.docx", DOCX_MEDIA),
+    }
+
+    if fmt not in file_map:
+        raise HTTPException(status_code=400, detail=f"Invalid format. Use: {', '.join(file_map)}")
+
+    filename, media_type = file_map[fmt]
+    file_path = output_dir / filename
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="Output file not found")
-
-    media_types = {
-        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "json": "application/json",
-        "md": "text/markdown",
-    }
 
     return FileResponse(
         path=str(file_path),
         filename=file_path.name,
-        media_type=media_types[fmt],
+        media_type=media_type,
     )
 
 

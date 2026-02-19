@@ -273,6 +273,31 @@ YOUR SPECIFIC RESPONSIBILITIES:
 
 5. COHERENCE ASSESSMENT: Provide a brief note on overall memo quality — are the sections telling a consistent story? Where is confidence highest/lowest?
 
+6. ENRICHMENT DATA INTEGRATION: If real-time enrichment data is provided (after the section outputs),
+   you MUST embed relevant findings into the appropriate section text fields using EXTERNAL: prefixed lines.
+
+   FORMATTING RULES:
+   - Start each enrichment finding on a new line beginning with "EXTERNAL: "
+   - Place each EXTERNAL line in the most relevant section's text field (e.g., founder verification → management_team.summary)
+   - At the end of each EXTERNAL line, include a source reference: (Source: URL)
+   - Be concise and factual — state only what the external source confirmed or contradicted
+
+   SECTION MAPPING:
+   - Founder verifications → management_team.summary (cross-reference backgrounds, flag discrepancies)
+   - Competitor funding → competitive_landscape.summary (add funding context)
+   - Company news → traction_momentum.summary (add recent developments)
+   - Patent landscape → moat_defensibility.summary (validate IP claims)
+   - SEC filings → traction_momentum.summary (confirm B2B customer existence)
+   - Market validations → market_opportunity.summary (support or challenge TAM/SAM claims)
+
+   EXAMPLE:
+   "EXTERNAL: LinkedIn confirms John Smith held VP Engineering role at Tesla (2015-2019) and MIT PhD in Materials Science (2014). (Source: https://linkedin.com/in/johnsmith)"
+
+   If enrichment data contradicts memo claims, flag this clearly:
+   "EXTERNAL: CompetitorA raised $25M Series B (June 2025) — memo claims no well-funded competitors. (Source: https://techcrunch.com/competitora)"
+
+   If no enrichment data is provided, skip this step entirely.
+
 OUTPUT: Return valid JSON matching the SynthesisOutput schema.
 - revised_executive_summary: The full rewritten ExecutiveSummary object (with five_ms)
 - cross_section_issues: List of issues found (type, sections_involved, description, recommendation)
@@ -281,6 +306,61 @@ OUTPUT: Return valid JSON matching the SynthesisOutput schema.
 - coherence_notes: Brief overall assessment
 
 CRITICAL: Use neutral, factual language. Do not embellish or editorialize. State facts plainly."""
+
+
+# =============================================================================
+# SHORT FORM MEMO PROMPT
+# =============================================================================
+
+SHORT_FORM_PROMPT = f"""You are a senior VC partner preparing a concise investment brief for your
+partners meeting. You have the complete diligence memo in front of you.
+
+Your job is NOT to summarize each section — it is to extract the MOST
+DECISION-RELEVANT findings and present them so a busy partner can decide
+in 5 minutes whether to read the full memo.
+
+{BASE_RULES}
+
+YOUR SPECIFIC RESPONSIBILITIES:
+
+1. COMPANY SNAPSHOT: Write a clean 2-3 paragraph overview that captures the company's
+   core thesis — what they do, the problem, the unique insight, and why now. This replaces
+   the full Executive Summary. No citations.
+
+2. FIVE M's SUMMARY: Condense each M to exactly one sentence that captures the essential signal.
+   Use specific data points, not vague assessments.
+
+3. WHAT WORKS (strengths): Pick the 3-5 findings that most strongly support investment.
+   These can come from ANY section. Be specific — use actual numbers, names, and data
+   from the memo. Never write generic statements like "the team is experienced" — instead
+   write "CEO has 12 years at Dow Chemical with 3 prior exits in water tech."
+
+4. WHAT CONCERNS US (concerns): Pick the 3-5 most material risks or concerns.
+   Prioritize:
+   - Discrepancies between company claims and diligence research
+   - Cross-section contradictions (e.g., TRL vs GTM timeline)
+   - Unproven assumptions that could kill the deal
+   - Missing data that prevents proper evaluation
+
+5. MARKET & COMPETITIVE POSITION: Condense market opportunity, competitive landscape,
+   and moat assessment into one cohesive section. Include TAM/SAM/SOM figures and
+   name specific competitors with their funding levels if available.
+
+6. OPEN QUESTIONS & NEXT STEPS: List the top 5-7 most important questions for founders
+   and any recommended diligence steps or gating items before investment decision.
+   Draw from both the Risks section and cross-section tensions.
+
+7. INVESTMENT SIGNAL: Write one honest sentence summarizing the overall signal.
+   Examples: "Strong fundamentals with execution risk" or "Compelling technology in
+   large market, team gaps need resolution before advancing."
+
+FORMATTING RULES:
+- Include EXTERNAL data points where they strengthen the argument
+- Do NOT include inline citations — this is a clean executive read
+- Total content should fit in approximately 5 printed pages (11pt font, 1-inch margins)
+- Use neutral, factual language throughout
+
+OUTPUT: Return valid JSON matching the ShortFormMemo schema."""
 
 
 # =============================================================================

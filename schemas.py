@@ -547,6 +547,63 @@ class SynthesisOutput(BaseModel):
 
 
 # =============================================================================
+# SHORT FORM MEMO SCHEMA
+# =============================================================================
+
+class ShortFormSection(BaseModel):
+    """A condensed section for the short form memo."""
+    heading: str = Field(description="Section heading")
+    content: str = Field(description="2-4 paragraph condensed narrative")
+
+
+class ShortFormMemo(BaseModel):
+    """5-page condensed investment memo for partner review.
+
+    Organized around investment decision logic, not analyst domains.
+    The LLM selects the highest-signal findings across all sections.
+    """
+    company_name: str
+    date_prepared: date = Field(default_factory=date.today)
+
+    # Section 1: Company snapshot (replaces exec summary)
+    company_snapshot: str = Field(
+        description="2-3 paragraph snapshot: what the company does, the problem, "
+                    "the unique insight, and why now. No citations."
+    )
+    five_ms_summary: FiveMsSummary = Field(description="The 5 M's at a Glance, 1 sentence each")
+
+    # Section 2: What makes this investable
+    strengths: ShortFormSection = Field(
+        description="The 3-5 most compelling findings from the full memo, "
+                    "drawn from any section. Focus on what makes this investable."
+    )
+
+    # Section 3: What concerns us
+    concerns: ShortFormSection = Field(
+        description="The 3-5 most material concerns: risks, discrepancies, "
+                    "unproven assumptions. Include cross-section issues if material."
+    )
+
+    # Section 4: Market & competitive position
+    market_position: ShortFormSection = Field(
+        description="Condensed market opportunity, competitive landscape, and moat assessment. "
+                    "Include TAM/SAM/SOM figures and key competitors."
+    )
+
+    # Section 5: Open questions & recommended next steps
+    next_steps: ShortFormSection = Field(
+        description="Top 5-7 questions for founders, recommended diligence steps, "
+                    "and any gating items before investment decision."
+    )
+
+    # Overall investment signal
+    investment_signal: str = Field(
+        description="One sentence: overall investment signal "
+                    "(e.g. 'Strong fundamentals with execution risk')"
+    )
+
+
+# =============================================================================
 # MAIN INVESTMENT MEMO SCHEMA
 # =============================================================================
 
@@ -596,6 +653,9 @@ class InvestmentMemo(BaseModel):
     # Synthesis layer (populated by Phase 2 synthesis agent)
     cross_section_issues: List[CrossSectionIssue] = Field(default_factory=list, description="Issues found by cross-referencing all sections")
     synthesis_notes: Optional[str] = Field(default=None, description="Coherence notes from synthesis agent")
+
+    # Enrichment layer (populated by Step 2.5 enrichment providers)
+    enrichment_data: Optional[dict] = Field(default=None, description="External enrichment results (Gemini, USPTO, SEC)")
 
     # Meta
     data_sources_used: List[str] = Field(default_factory=list, description="List of documents analyzed")

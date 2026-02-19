@@ -29,6 +29,10 @@ llama-index-readers-file>=0.3.0
 # Hybrid Search (Keyword + Semantic)
 rank-bm25>=0.2.2  # BM25 keyword search algorithm
 
+# Enrichment providers
+google-genai>=1.0.0  # Gemini Search Grounding for founder/competitor/market research
+requests>=2.31  # USPTO PatentsView + SEC EDGAR API calls
+
 # Utilities
 python-dotenv>=1.0
 tenacity>=9.0  # Retry logic for API calls

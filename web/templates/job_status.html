@@ -35,6 +35,14 @@
                 <a href="/api/jobs/{{ job.id }}/download/docx" class="btn btn-primary">Download Word (.docx)</a>
                 <a href="/api/jobs/{{ job.id }}/download/json" class="btn btn-secondary">Download JSON</a>
                 <a href="/api/jobs/{{ job.id }}/download/md" class="btn btn-secondary">Download Markdown</a>
+            </div>
+            <h3>Companion Files</h3>
+            <div class="download-buttons">
+                <a href="/api/jobs/{{ job.id }}/download/short_memo" class="btn btn-primary">Short Form Memo</a>
+                <a href="/api/jobs/{{ job.id }}/download/discrepancies" class="btn btn-secondary">Discrepancy Tracker</a>
+                <a href="/api/jobs/{{ job.id }}/download/enrichment" class="btn btn-secondary">External Data Report</a>
+            </div>
+            <div class="download-buttons">
                 <button type="button" class="btn btn-email" onclick="openEmailModal()">Email me a summary</button>
             </div>
             <div id="result-summary" class="result-summary"></div>

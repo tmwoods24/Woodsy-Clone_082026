@@ -7,6 +7,9 @@ chroma_db/
 outputs/
 eval_results/
 
+# Enrichment cache
+.enrichment_cache/
+
 # Python
 __pycache__/
 *.py[cod]
