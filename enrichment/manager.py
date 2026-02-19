@@ -96,20 +96,31 @@ class EnrichmentManager:
             ttl_hours=self.config.cache_ttl_hours,
         )
 
-        # Initialize available providers
+        # Initialize available providers (each wrapped in try/except
+        # so one provider failing doesn't block the others)
         self.providers: list[BaseEnrichmentProvider] = []
+        self.init_errors: list[str] = []
 
-        gemini = GeminiSearchProvider(self.config, self.cache)
-        if gemini.is_available():
-            self.providers.append(gemini)
+        try:
+            gemini = GeminiSearchProvider(self.config, self.cache)
+            if gemini.is_available():
+                self.providers.append(gemini)
+        except Exception as e:
+            self.init_errors.append(f"gemini_search init failed: {e}")
 
-        uspto = USPTOProvider(self.config, self.cache)
-        if uspto.is_available():
-            self.providers.append(uspto)
+        try:
+            uspto = USPTOProvider(self.config, self.cache)
+            if uspto.is_available():
+                self.providers.append(uspto)
+        except Exception as e:
+            self.init_errors.append(f"uspto init failed: {e}")
 
-        sec = SECEdgarProvider(self.config, self.cache)
-        if sec.is_available():
-            self.providers.append(sec)
+        try:
+            sec = SECEdgarProvider(self.config, self.cache)
+            if sec.is_available():
+                self.providers.append(sec)
+        except Exception as e:
+            self.init_errors.append(f"sec_edgar init failed: {e}")
 
     def run(self, memo, verbose: bool = True) -> EnrichmentResults:
         """
@@ -140,11 +151,16 @@ class EnrichmentManager:
             if targets.market_claims:
                 print(f"    Market claims to validate: {len(targets.market_claims)}")
             print(f"    Available providers: {[p.provider_name for p in self.providers]}")
+            if self.init_errors:
+                for err in self.init_errors:
+                    print(f"    [WARN] {err}")
 
         if not self.providers:
             if verbose:
                 print(f"  [ENRICH] No providers available — skipping enrichment")
-            return EnrichmentResults(targets=targets)
+            results = EnrichmentResults(targets=targets)
+            results.providers_failed = [err.split(" init")[0] for err in self.init_errors]
+            return results
 
         # Step 2: Run providers in parallel
         results = EnrichmentResults(targets=targets)

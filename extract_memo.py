@@ -10,6 +10,7 @@ import sys
 import json
 import re
 import time
+import traceback
 from enum import Enum
 from pathlib import Path
 from typing import List, Optional, Dict, Union, get_origin, get_args
@@ -1020,6 +1021,12 @@ def extract_full_memo(
         try:
             config = enrichment_config or DEFAULT_ENRICHMENT_CONFIG
             enrichment_mgr = EnrichmentManager(config=config)
+
+            # Log provider init errors
+            if enrichment_mgr.init_errors and verbose:
+                for err in enrichment_mgr.init_errors:
+                    print(f"  [WARN] Provider: {err}")
+
             enrichment_results = enrichment_mgr.run(memo, verbose=verbose)
 
             # Store enrichment data on the memo for downstream use
@@ -1027,6 +1034,21 @@ def extract_full_memo(
         except Exception as e:
             if verbose:
                 print(f"  [WARN] Enrichment failed (memo still usable without it): {e}")
+                traceback.print_exc()
+            # Store error info so the enrichment report can show what happened
+            memo.enrichment_data = {
+                "enrichment_failed": True,
+                "error": str(e),
+                "error_type": type(e).__name__,
+                "providers_used": [],
+                "providers_failed": [],
+                "founder_verifications": [],
+                "competitor_funding": [],
+                "company_news": [],
+                "patent_landscape": None,
+                "sec_filings": [],
+                "market_validations": [],
+            }
             # Enrichment is best-effort — pipeline continues without it
 
     # =========================================================================
@@ -2398,10 +2420,39 @@ def format_enrichment_report_docx(memo: InvestmentMemo, output_path: str) -> str
         p = doc.add_paragraph()
         run = p.add_run('No enrichment data available. Enrichment was either disabled or failed during extraction.')
         run.italic = True
+        doc.add_paragraph()
+        p = doc.add_paragraph()
+        p.add_run('Troubleshooting: ').bold = True
+        p.add_run('Ensure GEMINI_API_KEY is set in your environment variables. '
+                   'The enrichment system requires at least one provider to be available.')
         doc.save(output_path)
         return output_path
 
     data = memo.enrichment_data
+
+    # Check if enrichment ran but failed
+    if data.get('enrichment_failed'):
+        doc.add_paragraph()
+        p = doc.add_paragraph()
+        run = p.add_run('Enrichment encountered an error during execution.')
+        run.italic = True
+        run.font.color.rgb = RGBColor(0xCC, 0x00, 0x00)
+        doc.add_paragraph()
+        error_type = data.get('error_type', 'Unknown')
+        error_msg = data.get('error', 'No details available')
+        p = doc.add_paragraph()
+        p.add_run('Error Type: ').bold = True
+        p.add_run(error_type)
+        p = doc.add_paragraph()
+        p.add_run('Details: ').bold = True
+        p.add_run(error_msg)
+        doc.add_paragraph()
+        p = doc.add_paragraph()
+        p.add_run('Troubleshooting: ').bold = True
+        p.add_run('Check that GEMINI_API_KEY is valid and the google-genai package is installed. '
+                   'Review server logs for the full traceback.')
+        doc.save(output_path)
+        return output_path
 
     # Providers used
     providers_used = data.get('providers_used', [])

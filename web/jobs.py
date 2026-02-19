@@ -58,6 +58,8 @@ class ProgressWriter(io.TextIOBase):
             )
         elif "Parallel extraction complete" in text:
             update_job_sync(self.job_id, current_step="All sections extracted", progress_pct=85)
+        elif "Step 2.5" in text and "enrichment" in text.lower():
+            update_job_sync(self.job_id, current_step="Running external data enrichment", progress_pct=86)
         elif "Step 3:" in text and "synthesis" in text.lower():
             update_job_sync(self.job_id, current_step="Running synthesis agent", progress_pct=87)
         elif "Memo extraction complete" in text:
