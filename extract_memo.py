@@ -2690,11 +2690,6 @@ def format_enrichment_report_docx(memo: InvestmentMemo, output_path: str) -> str
         run.font.name = 'Avenir Next LT Pro Demi'
         run.font.color.rgb = OLIVE_GREEN
 
-    header_para = doc.add_paragraph()
-    header_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    header_para.add_run(f'Prepared: {memo.date_prepared}\n')
-    header_para.add_run(f'Prepared by: {memo.prepared_by}')
-
     # Check if enrichment data exists
     if not memo.enrichment_data:
         doc.add_paragraph()
@@ -2719,289 +2714,407 @@ def format_enrichment_report_docx(memo: InvestmentMemo, output_path: str) -> str
         run.italic = True
         run.font.color.rgb = RGBColor(0xCC, 0x00, 0x00)
         doc.add_paragraph()
-        error_type = data.get('error_type', 'Unknown')
-        error_msg = data.get('error', 'No details available')
         p = doc.add_paragraph()
-        p.add_run('Error Type: ').bold = True
-        p.add_run(error_type)
-        p = doc.add_paragraph()
-        p.add_run('Details: ').bold = True
-        p.add_run(error_msg)
-        doc.add_paragraph()
-        p = doc.add_paragraph()
-        p.add_run('Troubleshooting: ').bold = True
-        p.add_run('Check that GEMINI_API_KEY is valid and the google-genai package is installed. '
-                   'Review server logs for the full traceback.')
+        p.add_run('Error: ').bold = True
+        p.add_run(f"{data.get('error_type', 'Unknown')}: {data.get('error', 'No details available')}")
         doc.save(output_path)
         return output_path
 
-    # Providers used
     providers_used = data.get('providers_used', [])
     providers_failed = data.get('providers_failed', [])
-    if providers_used:
-        p = doc.add_paragraph()
-        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        p.add_run(f'Providers: {", ".join(providers_used)}')
-        if providers_failed:
-            p.add_run(f'  |  Failed: {", ".join(providers_failed)}')
+    total_calls = data.get('total_api_calls', 0)
+    total_time = data.get('total_enrichment_time_seconds', 0)
+    founder_verifications = data.get('founder_verifications', [])
+    linkedin_profiles = data.get('linkedin_profiles', [])
+    competitor_funding = data.get('competitor_funding', [])
+    company_activity = data.get('company_activity')
+    market_validations = data.get('market_validations', [])
+
+    # ── HEADER SUMMARY BOX ──
+    summary_table = doc.add_table(rows=3, cols=2)
+    summary_table.style = 'Table Grid'
+    summary_data = [
+        ('Company', memo.company_name),
+        ('Date', str(memo.date_prepared)),
+        ('Prepared by', str(memo.prepared_by)),
+    ]
+    for i, (label, value) in enumerate(summary_data):
+        summary_table.rows[i].cells[0].text = label
+        summary_table.rows[i].cells[0].paragraphs[0].runs[0].bold = True
+        summary_table.rows[i].cells[0].width = Inches(1.5)
+        summary_table.rows[i].cells[1].text = str(value) if value else '—'
+        summary_table.rows[i].cells[1].width = Inches(5)
+    # Second row of metadata
+    meta_row = summary_table.add_row().cells
+    meta_row[0].text = 'Providers'
+    meta_row[0].paragraphs[0].runs[0].bold = True
+    meta_row[1].text = ', '.join(providers_used) if providers_used else '—'
+    meta_row = summary_table.add_row().cells
+    meta_row[0].text = 'API Calls / Time'
+    meta_row[0].paragraphs[0].runs[0].bold = True
+    time_str = f'{total_time:.1f}s' if isinstance(total_time, (int, float)) else str(total_time)
+    meta_row[1].text = f'{total_calls} calls, {time_str}'
 
     doc.add_paragraph()  # Spacer
 
-    # Section 1: Founder Verifications
-    founder_verifications = data.get('founder_verifications', [])
+    # ── FLAGS FOR FOLLOW-UP ──
+    # Collect the most investment-relevant discrepancies across all data
+    all_flags = []
+    FLAG_EMOJI = '\U0001f6a9'  # 🚩
+    for fv in founder_verifications:
+        for d in fv.get('discrepancies_with_memo', []):
+            d_clean = str(d).replace('[LinkedIn] ', '')
+            all_flags.append(f"{fv.get('founder_name', 'Founder')}: {d_clean}")
+    for mv in market_validations:
+        if mv.get('supports_memo') is False:
+            all_flags.append(f"{mv.get('topic', 'Market')}: {mv.get('finding', '')}")
+    # LinkedIn contradictions
+    li_signals = [mv for mv in market_validations if mv.get('source') == 'linkedin']
+    for sig in li_signals:
+        if sig.get('supports_memo') is False and sig.get('finding'):
+            flag_text = f"Company signal: {sig.get('finding', '')}"
+            if flag_text not in all_flags:
+                all_flags.append(flag_text)
+
+    if all_flags:
+        heading = doc.add_heading('Flags for Follow-Up', level=1)
+        for run in heading.runs:
+            run.font.color.rgb = RGBColor(0xCC, 0x00, 0x00)
+        for flag in all_flags[:5]:
+            bp = doc.add_paragraph(style='List Bullet')
+            bp.add_run(f'{FLAG_EMOJI} ').bold = True
+            bp.add_run(str(flag))
+        doc.add_paragraph()
+
+    # Track all discrepancy text to prevent duplicates across sections
+    _seen_discrepancies = set()
+
+    def _is_duplicate_discrepancy(text):
+        normalized = str(text).lower().strip().replace('[linkedin] ', '')
+        # Check for near-match with any seen discrepancy
+        for seen in _seen_discrepancies:
+            # Simple word overlap check
+            words_new = set(normalized.split())
+            words_seen = set(seen.split())
+            if words_new and words_seen:
+                overlap = len(words_new & words_seen) / max(len(words_new | words_seen), 1)
+                if overlap > 0.5:
+                    return True
+        _seen_discrepancies.add(normalized)
+        return False
+
+    # Build LinkedIn profile lookup by founder name for merging
+    li_profile_map = {}
+    for lp in linkedin_profiles:
+        li_profile_map[lp.get('founder_name', '')] = lp
+
+    # ══════════════════════════════════════════════════════════════
+    # SECTION 1: FOUNDER PROFILES (merged)
+    # ══════════════════════════════════════════════════════════════
+    section_num = 0
     if founder_verifications:
-        doc.add_heading('1. Founder Verifications', level=1)
+        section_num += 1
+        doc.add_heading(f'{section_num}. Founder Profiles', level=1)
+
         for fv in founder_verifications:
-            doc.add_heading(fv.get('founder_name', 'Unknown Founder'), level=2)
-            if fv.get('current_title') or fv.get('current_company'):
-                _labeled('Current Role', f"{fv.get('current_title', 'N/A')} at {fv.get('current_company', 'N/A')}")
-            if fv.get('education'):
-                _labeled('Education', ', '.join(fv['education']))
-            if fv.get('prior_companies'):
-                _labeled('Prior Companies', ', '.join(fv['prior_companies']))
-            if fv.get('notable_achievements'):
-                _labeled('Notable Achievements', ', '.join(fv['notable_achievements']))
-            if fv.get('verification_summary'):
-                _labeled('Summary', fv['verification_summary'])
-            if fv.get('discrepancies_with_memo'):
+            fname = fv.get('founder_name', 'Unknown Founder')
+            doc.add_heading(fname, level=2)
+            lp = li_profile_map.get(fname, {})
+
+            # ── Profile Summary ──
+            summary_text = fv.get('verification_summary', '')
+            if summary_text:
+                # Remove [LinkedIn] prefix artifacts
+                summary_text = summary_text.replace('[LinkedIn] ', '').strip()
                 p = doc.add_paragraph()
-                run = p.add_run('Discrepancies with memo:')
-                run.bold = True
-                run.font.color.rgb = RGBColor(0xCC, 0x00, 0x00)
-                for d in fv['discrepancies_with_memo']:
-                    doc.add_paragraph(str(d), style='List Bullet')
+                p.add_run('Profile Summary: ').bold = True
+                p.add_run(summary_text)
 
-            # Confidence and source
-            confidence = fv.get('confidence', 'MEDIUM')
-            p = doc.add_paragraph()
-            run = p.add_run(f'Confidence: {confidence}')
-            run.font.color.rgb = EXTERNAL_PURPLE
-            run.font.size = Pt(9)
-            if fv.get('raw_source_url'):
-                p.add_run('  |  ')
-                _add_hyperlink(p, 'Source', fv['raw_source_url'])
+            # ── Claimed vs. Verified table ──
+            discrepancies = fv.get('discrepancies_with_memo', [])
+            # Also pull LinkedIn-tagged discrepancies
+            if discrepancies:
+                doc.add_heading('Claimed vs. Verified', level=3)
+                cv_table = doc.add_table(rows=1, cols=3)
+                cv_table.style = 'Table Grid'
+                cv_hdr = cv_table.rows[0].cells
+                for cell, text in zip(cv_hdr, ['Memo Claim', 'External Finding', 'Severity']):
+                    cell.text = text
+                    cell.paragraphs[0].runs[0].bold = True
+                cv_hdr[0].width = Inches(2.5)
+                cv_hdr[1].width = Inches(3)
+                cv_hdr[2].width = Inches(1)
 
-    # Section 1b: LinkedIn Profile Verification
-    linkedin_profiles = data.get('linkedin_profiles', [])
-    if linkedin_profiles:
-        doc.add_heading('1b. LinkedIn Profile Verification', level=1)
+                for d in discrepancies:
+                    if _is_duplicate_discrepancy(d):
+                        continue
+                    d_str = str(d).replace('[LinkedIn] ', '')
+                    # Parse discrepancy into claim vs finding if possible
+                    # Common patterns: "Memo says X but LinkedIn shows Y"
+                    memo_part = d_str
+                    finding_part = d_str
+                    for splitter in [' but ', ' however ', ' vs ', ' versus ', ' while ']:
+                        if splitter in d_str.lower():
+                            idx = d_str.lower().index(splitter)
+                            memo_part = d_str[:idx].strip()
+                            finding_part = d_str[idx + len(splitter):].strip()
+                            break
 
-        # Build lookup for cross-reference results (from FounderVerifications tagged [LinkedIn])
-        li_discrepancies = {}  # founder_name -> list of discrepancies
-        li_new_findings = {}   # founder_name -> list of new findings
-        li_summaries = {}      # founder_name -> summary text
-        for fv in founder_verifications:
-            fname = fv.get('founder_name', '')
-            discreps = [d for d in fv.get('discrepancies_with_memo', []) if d.startswith('[LinkedIn]')]
-            findings = [a for a in fv.get('notable_achievements', []) if a.startswith('[LinkedIn]')]
-            vsummary = fv.get('verification_summary', '') or ''
-            li_part = ''
-            if 'LinkedIn:' in vsummary:
-                li_part = vsummary.split('LinkedIn:')[-1].strip()
-            if discreps:
-                li_discrepancies[fname] = [d.replace('[LinkedIn] ', '') for d in discreps]
-            if findings:
-                li_new_findings[fname] = [f.replace('[LinkedIn] ', '') for f in findings]
-            if li_part:
-                li_summaries[fname] = li_part
+                    # Determine severity
+                    d_lower = d_str.lower()
+                    if any(kw in d_lower for kw in ['dual employment', 'unverifiable', 'not found',
+                                                     'no record', 'contradicts', 'false', 'fabricat']):
+                        severity = f'{FLAG_EMOJI} Flag'
+                    elif any(kw in d_lower for kw in ['different', 'discrepancy', 'mismatch', 'missing']):
+                        severity = 'Notable'
+                    else:
+                        severity = 'Minor'
 
-        for lp in linkedin_profiles:
-            founder_name = lp.get('founder_name', 'Unknown')
-            doc.add_heading(founder_name, level=2)
+                    row = cv_table.add_row().cells
+                    row[0].text = memo_part
+                    row[1].text = finding_part
+                    row[2].text = severity
+                    row[0].width = Inches(2.5)
+                    row[1].width = Inches(3)
+                    row[2].width = Inches(1)
 
-            # Cross-reference verdict
-            discreps = li_discrepancies.get(founder_name, [])
-            new_info = li_new_findings.get(founder_name, [])
-            summary = li_summaries.get(founder_name, '')
+            # ── New Information (not in memo) ──
+            new_info_items = []
+            for a in fv.get('notable_achievements', []):
+                a_clean = str(a).replace('[LinkedIn] ', '')
+                # Filter trivial items
+                trivial_keywords = ['lists', 'among skills', 'skill endorsement', 'follows']
+                if not any(kw in a_clean.lower() for kw in trivial_keywords):
+                    new_info_items.append(a_clean)
 
-            if summary:
+            if new_info_items:
                 p = doc.add_paragraph()
-                run = p.add_run(f'Verification: ')
-                run.bold = True
-                p.add_run(summary)
+                p.add_run('New Information (not in memo):').bold = True
+                for nf in new_info_items:
+                    doc.add_paragraph(str(nf), style='List Bullet')
 
-            # Discrepancies (red)
-            if discreps:
-                p = doc.add_paragraph()
-                run = p.add_run('Discrepancies Found:')
-                run.bold = True
-                run.font.color.rgb = RGBColor(0xCC, 0x00, 0x00)
-                for d in discreps:
-                    bp = doc.add_paragraph(d, style='List Bullet')
-                    for r in bp.runs:
-                        r.font.color.rgb = RGBColor(0xCC, 0x00, 0x00)
+            # ── LinkedIn Snapshot (condensed) ──
+            if lp:
+                doc.add_heading('LinkedIn Snapshot', level=3)
 
-            # New findings
-            if new_info:
-                p = doc.add_paragraph()
-                run = p.add_run('New Information (not in memo):')
-                run.bold = True
-                for nf in new_info:
-                    doc.add_paragraph(nf, style='List Bullet')
+                # Current roles (all concurrent)
+                current_roles = []
+                for exp in lp.get('experiences', []):
+                    if exp.get('is_current'):
+                        current_roles.append(f"{exp.get('title', '—')} at {exp.get('company', '—')}")
+                if not current_roles and (lp.get('current_title') or lp.get('current_company')):
+                    current_roles.append(f"{lp.get('current_title', '—')} at {lp.get('current_company', '—')}")
+                if current_roles:
+                    _labeled('Current Roles', '; '.join(current_roles))
 
-            # LinkedIn profile data (supporting evidence)
-            p = doc.add_paragraph()
-            run = p.add_run('LinkedIn Profile Data:')
-            run.bold = True
-            run.font.color.rgb = EXTERNAL_PURPLE
-
-            if lp.get('headline'):
-                _labeled('Headline', lp['headline'])
-            if lp.get('current_title') or lp.get('current_company'):
-                _labeled('Current Role', f"{lp.get('current_title', 'N/A')} at {lp.get('current_company', 'N/A')}")
-
-            # Education
-            educations = lp.get('educations', [])
-            if educations:
-                p = doc.add_paragraph()
-                p.add_run('Education:').bold = True
+                # Education (degrees only, no high school)
+                educations = lp.get('educations', [])
+                edu_items = []
                 for edu in educations:
+                    degree = edu.get('degree', '')
+                    # Skip high school / secondary entries
+                    if any(kw in (edu.get('school', '') + degree).lower() for kw in ['high school', 'secondary', 'preparatory']):
+                        continue
                     parts = [edu.get('school', '')]
-                    if edu.get('degree'):
-                        parts.append(edu['degree'])
+                    if degree:
+                        parts.append(degree)
                     if edu.get('field_of_study'):
                         parts.append(edu['field_of_study'])
-                    doc.add_paragraph(' — '.join(p for p in parts if p), style='List Bullet')
+                    edu_items.append(' — '.join(p for p in parts if p))
+                if edu_items:
+                    _labeled('Education', '; '.join(edu_items))
 
-            # Experience
-            experiences = lp.get('experiences', [])
-            if experiences:
+                # Relevant experience (last 5 roles with tenure)
+                experiences = lp.get('experiences', [])
+                if experiences:
+                    p = doc.add_paragraph()
+                    p.add_run('Recent Experience:').bold = True
+                    for exp in experiences[:5]:
+                        exp_title = exp.get('title', '—')
+                        exp_company = exp.get('company', '—')
+                        exp_duration = exp.get('duration', '')
+                        current = ' (current)' if exp.get('is_current') else ''
+                        duration_str = f' — {exp_duration}' if exp_duration else ''
+                        doc.add_paragraph(
+                            f"{exp_title} at {exp_company}{duration_str}{current}",
+                            style='List Bullet'
+                        )
+
+                # Top skills (5 max, relevant only)
+                skills = lp.get('skills', [])
+                if skills:
+                    _labeled('Top Skills', ', '.join(skills[:5]))
+
+            # ── Recent LinkedIn Activity (max 2 posts, investment-relevant) ──
+            posts = lp.get('recent_posts', []) if lp else []
+            if posts:
+                # Sort by engagement, pick top 2
+                sorted_posts = sorted(posts, key=lambda x: (x.get('num_likes', 0) or 0), reverse=True)
                 p = doc.add_paragraph()
-                p.add_run('Experience:').bold = True
-                for exp in experiences[:8]:
-                    title = exp.get('title', '')
-                    company = exp.get('company', '')
-                    duration = exp.get('duration', '')
-                    current = ' (current)' if exp.get('is_current') else ''
+                p.add_run('Recent LinkedIn Activity:').bold = True
+                for post in sorted_posts[:2]:
+                    text = post.get('text', '')
+                    # Summarize to one line (first sentence or first 120 chars)
+                    first_sentence = text.split('.')[0].strip() if '.' in text[:150] else text[:120].strip()
+                    likes = post.get('num_likes', 0) or 0
+                    comments = post.get('num_comments', 0) or 0
                     doc.add_paragraph(
-                        f"{title} at {company} — {duration}{current}",
+                        f"{first_sentence}. ({likes} likes, {comments} comments)",
                         style='List Bullet'
                     )
 
-            # Skills
-            skills = lp.get('skills', [])
-            if skills:
-                _labeled('Top Skills', ', '.join(skills[:15]))
+            # ── Confidence ──
+            confidence = str(fv.get('confidence', 'MEDIUM')).capitalize()
+            # Build a rationale
+            has_linkedin = bool(lp)
+            has_discrepancies = bool(discrepancies)
+            rationale_parts = []
+            if has_linkedin:
+                rationale_parts.append('LinkedIn profile found and cross-referenced')
+            else:
+                rationale_parts.append('No LinkedIn profile available for verification')
+            if has_discrepancies:
+                rationale_parts.append(f'{len(discrepancies)} discrepancies identified')
+            else:
+                rationale_parts.append('core facts consistent across sources')
 
-            # Recent Posts (brief, only top 3)
-            recent_posts = lp.get('recent_posts', [])
-            if recent_posts:
-                p = doc.add_paragraph()
-                p.add_run(f'Recent Activity ({len(recent_posts)} posts):').bold = True
-                for post in recent_posts[:3]:
-                    text = post.get('text', '')[:200]
-                    likes = post.get('num_likes', 0)
-                    comments = post.get('num_comments', 0)
-                    engagement = f" ({likes} likes, {comments} comments)" if likes or comments else ""
-                    doc.add_paragraph(f'"{text}..."{engagement}', style='List Bullet')
-
-            # Source
-            p = doc.add_paragraph()
-            run = p.add_run('Source: LinkedIn (API)')
-            run.font.color.rgb = EXTERNAL_PURPLE
-            run.font.size = Pt(9)
-            if lp.get('linkedin_url'):
-                p.add_run('  |  ')
-                _add_hyperlink(p, 'View Profile', lp['linkedin_url'])
-
-    # Section 1c: Company LinkedIn Activity
-    company_activity = data.get('company_activity')
-    if company_activity and company_activity.get('recent_posts'):
-        doc.add_heading('1c. Company LinkedIn Activity', level=1)
-        if company_activity.get('company_linkedin_url'):
-            p = doc.add_paragraph()
-            _add_hyperlink(p, company_activity.get('company_name', 'Company Page'), company_activity['company_linkedin_url'])
-
-        # Activity assessment (from Gemini analysis)
-        if company_activity.get('notes'):
-            p = doc.add_paragraph()
-            run = p.add_run('Activity Assessment: ')
-            run.bold = True
-            p.add_run(company_activity['notes'])
-
-        # Show analyzed investment signals (from MarketValidation entries tagged LinkedIn)
-        li_signals = [mv for mv in data.get('market_validations', [])
-                      if mv.get('source') == 'linkedin']
-        if li_signals:
-            p = doc.add_paragraph()
-            run = p.add_run('Investment-Relevant Signals:')
-            run.bold = True
-
-            for sig in li_signals:
-                verdict = ""
-                if sig.get('supports_memo') is True:
-                    verdict = "SUPPORTS"
-                elif sig.get('supports_memo') is False:
-                    verdict = "CONTRADICTS"
-
-                bp = doc.add_paragraph(style='List Bullet')
-                if verdict:
-                    vrun = bp.add_run(f'[{verdict}] ')
-                    vrun.bold = True
-                    if verdict == "CONTRADICTS":
-                        vrun.font.color.rgb = RGBColor(0xCC, 0x00, 0x00)
-                bp.add_run(f'{sig.get("topic", "")}: {sig.get("finding", "")}')
-                if sig.get('memo_claim'):
-                    sub_p = doc.add_paragraph()
-                    sub_p.paragraph_format.left_indent = Inches(0.5)
-                    run = sub_p.add_run(f'Memo claim: {sig["memo_claim"]}')
-                    run.italic = True
-                    run.font.size = Pt(9)
-
-        # Raw posts (collapsed — show top 5 by engagement)
-        posts = company_activity['recent_posts']
-        p = doc.add_paragraph()
-        p.add_run(f'Recent Posts ({len(posts)} total):').bold = True
-        # Sort by engagement
-        sorted_posts = sorted(posts, key=lambda x: (x.get('num_likes', 0) or 0), reverse=True)
-        for post in sorted_posts[:5]:
-            text = post.get('text', '')[:250]
-            date_str = f" ({post['posted_date']})" if post.get('posted_date') else ""
-            likes = post.get('num_likes', 0)
-            comments = post.get('num_comments', 0)
-            engagement = f" — {likes} likes, {comments} comments" if likes or comments else ""
-            doc.add_paragraph(f'"{text}..."{date_str}{engagement}', style='List Bullet')
-
-        p = doc.add_paragraph()
-        run = p.add_run('Source: LinkedIn (API)')
-        run.font.color.rgb = EXTERNAL_PURPLE
-        run.font.size = Pt(9)
-
-    # Section 2: Competitor Intelligence
-    competitor_funding = data.get('competitor_funding', [])
-    if competitor_funding:
-        doc.add_heading('2. Competitor Intelligence', level=1)
-        for cf in competitor_funding:
-            doc.add_heading(cf.get('competitor_name', 'Unknown Competitor'), level=2)
-            if cf.get('total_funding'):
-                _labeled('Total Funding', cf['total_funding'])
-            if cf.get('last_round_type') or cf.get('last_round_amount'):
-                round_info = f"{cf.get('last_round_type', 'N/A')} — {cf.get('last_round_amount', 'N/A')}"
-                if cf.get('last_round_date'):
-                    round_info += f" ({cf['last_round_date']})"
-                _labeled('Last Round', round_info)
-            if cf.get('key_investors'):
-                _labeled('Key Investors', ', '.join(cf['key_investors']))
-            if cf.get('valuation'):
-                _labeled('Valuation', cf['valuation'])
-            if cf.get('employee_count'):
-                _labeled('Employees', cf['employee_count'])
-            if cf.get('headquarters'):
-                _labeled('HQ', cf['headquarters'])
-
-            confidence = cf.get('confidence', 'MEDIUM')
             p = doc.add_paragraph()
             run = p.add_run(f'Confidence: {confidence}')
             run.font.color.rgb = EXTERNAL_PURPLE
             run.font.size = Pt(9)
-            if cf.get('raw_source_url'):
+            p.add_run(f' — {"; ".join(rationale_parts)}.').font.size = Pt(9)
+            if fv.get('raw_source_url'):
                 p.add_run('  |  ')
-                _add_hyperlink(p, 'Source', cf['raw_source_url'])
+                _add_hyperlink(p, 'Source', fv['raw_source_url'])
+            if lp and lp.get('linkedin_url'):
+                p.add_run('  |  ')
+                _add_hyperlink(p, 'LinkedIn', lp['linkedin_url'])
 
-    # Section 3: Patent Landscape
+    # ══════════════════════════════════════════════════════════════
+    # SECTION 2: COMPANY SIGNAL
+    # ══════════════════════════════════════════════════════════════
+    if company_activity and company_activity.get('recent_posts'):
+        section_num += 1
+        doc.add_heading(f'{section_num}. Company Signal', level=1)
+
+        # Activity assessment
+        if company_activity.get('notes'):
+            doc.add_paragraph(company_activity['notes'])
+
+        # Investment signals with consistent tagging
+        li_signals = [mv for mv in market_validations if mv.get('source') == 'linkedin']
+        if li_signals:
+            p = doc.add_paragraph()
+            p.add_run('Investment-Relevant Signals:').bold = True
+
+            for sig in li_signals:
+                if sig.get('supports_memo') is True:
+                    tag = 'SUPPORTS'
+                    tag_color = OLIVE_GREEN
+                elif sig.get('supports_memo') is False:
+                    tag = 'CONTRADICTS'
+                    tag_color = RGBColor(0xCC, 0x00, 0x00)
+                else:
+                    tag = 'NEUTRAL'
+                    tag_color = RGBColor(0x66, 0x66, 0x66)
+
+                bp = doc.add_paragraph(style='List Bullet')
+                vrun = bp.add_run(f'[{tag}] ')
+                vrun.bold = True
+                vrun.font.color.rgb = tag_color
+                finding = f'{sig.get("topic", "")}: {sig.get("finding", "")}'
+                if sig.get('memo_claim'):
+                    finding += f' (Memo claims: "{sig["memo_claim"]}")'
+                bp.add_run(finding)
+
+        # Recent posts (summarized, top 3 by engagement)
+        posts = company_activity['recent_posts']
+        sorted_posts = sorted(posts, key=lambda x: (x.get('num_likes', 0) or 0), reverse=True)
+        relevant_posts = sorted_posts[:3]
+        if relevant_posts:
+            p = doc.add_paragraph()
+            p.add_run(f'Notable Posts ({len(posts)} total):').bold = True
+            for post in relevant_posts:
+                text = post.get('text', '')
+                first_sentence = text.split('.')[0].strip() if '.' in text[:150] else text[:120].strip()
+                likes = post.get('num_likes', 0) or 0
+                comments = post.get('num_comments', 0) or 0
+                date_str = f" ({post['posted_date']})" if post.get('posted_date') else ""
+                doc.add_paragraph(
+                    f"{first_sentence}.{date_str} — {likes} likes, {comments} comments",
+                    style='List Bullet'
+                )
+
+        # Source link
+        if company_activity.get('company_linkedin_url'):
+            p = doc.add_paragraph()
+            run = p.add_run('Source: ')
+            run.font.size = Pt(9)
+            run.font.color.rgb = EXTERNAL_PURPLE
+            _add_hyperlink(p, 'Company LinkedIn Page', company_activity['company_linkedin_url'])
+
+    # ══════════════════════════════════════════════════════════════
+    # SECTION 3: COMPETITOR INTELLIGENCE
+    # ══════════════════════════════════════════════════════════════
+    if competitor_funding:
+        section_num += 1
+        doc.add_heading(f'{section_num}. Competitor Intelligence', level=1)
+
+        # Comparison table
+        comp_table = doc.add_table(rows=1, cols=8)
+        comp_table.style = 'Table Grid'
+        comp_headers = ['Company', 'Stage/Type', 'Total Funding', 'Last Round', 'Valuation', 'Employees', 'HQ', 'Key Investors']
+        hdr_cells = comp_table.rows[0].cells
+        for cell, text in zip(hdr_cells, comp_headers):
+            cell.text = text
+            cell.paragraphs[0].runs[0].bold = True
+
+        for cf in competitor_funding:
+            row = comp_table.add_row().cells
+            row[0].text = cf.get('competitor_name', '—')
+            # Stage/Type from last round type
+            row[1].text = cf.get('last_round_type', '—') or '—'
+            row[2].text = cf.get('total_funding', '—') or '—'
+            # Last round: amount + date
+            last_round = cf.get('last_round_amount', '—') or '—'
+            if cf.get('last_round_date'):
+                last_round += f' ({cf["last_round_date"]})'
+            row[3].text = last_round
+            row[4].text = cf.get('valuation', '—') or '—'
+            row[5].text = str(cf.get('employee_count', '—')) if cf.get('employee_count') else '—'
+            row[6].text = cf.get('headquarters', '—') or '—'
+            investors = cf.get('key_investors', [])
+            row[7].text = ', '.join(investors) if investors else '—'
+
+        doc.add_paragraph()  # Spacer
+
+        # Narrative context
+        competitor_names = [cf.get('competitor_name', '') for cf in competitor_funding if cf.get('competitor_name')]
+        well_funded = [cf for cf in competitor_funding if cf.get('total_funding')]
+        context_parts = []
+        if competitor_names:
+            context_parts.append(f"The competitive landscape includes {len(competitor_names)} identified players: {', '.join(competitor_names)}.")
+        if well_funded:
+            max_funded = max(well_funded, key=lambda x: len(str(x.get('total_funding', ''))))
+            context_parts.append(f"The most well-funded competitor is {max_funded.get('competitor_name', '—')} with {max_funded.get('total_funding', 'undisclosed')} raised.")
+        if context_parts:
+            doc.add_paragraph(' '.join(context_parts))
+
+        # Footnote
+        p = doc.add_paragraph()
+        run = p.add_run(f'Competitor data sourced from {", ".join(providers_used) if providers_used else "external APIs"}; '
+                        f'all valuations and funding figures are as of report date and should be independently verified.')
+        run.italic = True
+        run.font.size = Pt(9)
+        run.font.color.rgb = RGBColor(0x66, 0x66, 0x66)
+
+    # ══════════════════════════════════════════════════════════════
+    # SECTION 4: PATENT LANDSCAPE (kept as-is, renumbered)
+    # ══════════════════════════════════════════════════════════════
     patent_landscape = data.get('patent_landscape')
     if patent_landscape:
-        doc.add_heading('3. Patent Landscape', level=1)
+        section_num += 1
+        doc.add_heading(f'{section_num}. Patent Landscape', level=1)
         _labeled('Search Query', patent_landscape.get('search_query', 'N/A'))
         _labeled('Total Patents Found', str(patent_landscape.get('total_patents_found', 0)))
 
@@ -3040,10 +3153,13 @@ def format_enrichment_report_docx(memo: InvestmentMemo, output_path: str) -> str
         if patent_landscape.get('landscape_summary'):
             _labeled('Summary', patent_landscape['landscape_summary'])
 
-    # Section 4: SEC Filing Validation
+    # ══════════════════════════════════════════════════════════════
+    # SECTION 5: SEC FILING VALIDATION (renumbered)
+    # ══════════════════════════════════════════════════════════════
     sec_filings = data.get('sec_filings', [])
     if sec_filings:
-        doc.add_heading('4. SEC Filing Validation', level=1)
+        section_num += 1
+        doc.add_heading(f'{section_num}. SEC Filing Validation', level=1)
         table = doc.add_table(rows=1, cols=5)
         table.style = 'Table Grid'
         hdr = table.rows[0].cells
@@ -3058,49 +3174,45 @@ def format_enrichment_report_docx(memo: InvestmentMemo, output_path: str) -> str
             row[3].text = sf.get('filing_type', 'N/A') or 'N/A'
             row[4].text = sf.get('filing_date', 'N/A') or 'N/A'
 
-    # Section 5: Market Validations
-    market_validations = data.get('market_validations', [])
-    # Exclude LinkedIn-sourced signals (already shown in Company LinkedIn Activity)
+    # ══════════════════════════════════════════════════════════════
+    # SECTION 6: MARKET VALIDATIONS (renumbered)
+    # ══════════════════════════════════════════════════════════════
     non_linkedin_validations = [mv for mv in market_validations if mv.get('source') != 'linkedin']
     if non_linkedin_validations:
-        doc.add_heading('5. Market Validations', level=1)
+        section_num += 1
+        doc.add_heading(f'{section_num}. Market Validations', level=1)
         for mv in non_linkedin_validations:
-            p = doc.add_paragraph()
-            p.add_run(f"{mv.get('topic', 'Unknown')}: ").bold = True
-            p.add_run(mv.get('finding', 'N/A'))
-
-            verdict = mv.get('supports_memo')
-            if verdict is True:
-                verdict_text = 'SUPPORTS memo claim'
-                verdict_color = OLIVE_GREEN
-            elif verdict is False:
-                verdict_text = 'CONTRADICTS memo claim'
-                verdict_color = RGBColor(0xCC, 0x00, 0x00)
+            if mv.get('supports_memo') is True:
+                tag = 'SUPPORTS'
+                tag_color = OLIVE_GREEN
+            elif mv.get('supports_memo') is False:
+                tag = 'CONTRADICTS'
+                tag_color = RGBColor(0xCC, 0x00, 0x00)
             else:
-                verdict_text = 'NEUTRAL'
-                verdict_color = RGBColor(0x66, 0x66, 0x66)
+                tag = 'NEUTRAL'
+                tag_color = RGBColor(0x66, 0x66, 0x66)
 
-            p2 = doc.add_paragraph()
-            p2.paragraph_format.left_indent = Inches(0.25)
-            run = p2.add_run(f'Verdict: {verdict_text}')
-            run.bold = True
-            run.font.color.rgb = verdict_color
-
+            bp = doc.add_paragraph(style='List Bullet')
+            vrun = bp.add_run(f'[{tag}] ')
+            vrun.bold = True
+            vrun.font.color.rgb = tag_color
+            finding_text = f'{mv.get("topic", "Unknown")}: {mv.get("finding", "N/A")}'
             if mv.get('memo_claim'):
-                p3 = doc.add_paragraph()
-                p3.paragraph_format.left_indent = Inches(0.25)
-                run = p3.add_run(f'Memo claimed: {mv["memo_claim"]}')
-                run.italic = True
+                finding_text += f' (Memo claims: "{mv["memo_claim"]}")'
+            bp.add_run(finding_text)
 
             if mv.get('raw_source_url'):
-                p4 = doc.add_paragraph()
-                p4.paragraph_format.left_indent = Inches(0.25)
-                _add_hyperlink(p4, 'Source', mv['raw_source_url'])
+                src_p = doc.add_paragraph()
+                src_p.paragraph_format.left_indent = Inches(0.25)
+                _add_hyperlink(src_p, 'Source', mv['raw_source_url'])
 
-    # Section 6: Company News
+    # ══════════════════════════════════════════════════════════════
+    # SECTION 7: COMPANY NEWS (renumbered)
+    # ══════════════════════════════════════════════════════════════
     company_news = data.get('company_news', [])
     if company_news:
-        doc.add_heading('6. Company News', level=1)
+        section_num += 1
+        doc.add_heading(f'{section_num}. Company News', level=1)
         for news in company_news:
             p = doc.add_paragraph()
             p.add_run(news.get('headline', 'No headline')).bold = True
@@ -3117,16 +3229,20 @@ def format_enrichment_report_docx(memo: InvestmentMemo, output_path: str) -> str
                 p3.paragraph_format.left_indent = Inches(0.25)
                 _add_hyperlink(p3, 'Source', news['url'])
 
-    # Metadata footer
-    doc.add_page_break()
-    doc.add_heading('Metadata', level=1)
-    total_calls = data.get('total_api_calls', 0)
-    total_time = data.get('total_enrichment_time_seconds', 0)
-    _labeled('Total API Calls', str(total_calls))
-    _labeled('Enrichment Time', f'{total_time:.1f}s' if isinstance(total_time, (int, float)) else str(total_time))
-    _labeled('Providers Used', ', '.join(providers_used) if providers_used else 'None')
+    # ── METADATA FOOTER (compact, not a top-level section) ──
+    doc.add_paragraph()  # Spacer
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    meta_parts = [
+        f'API Calls: {total_calls}',
+        f'Enrichment Time: {time_str}',
+        f'Providers: {", ".join(providers_used) if providers_used else "None"}',
+    ]
     if providers_failed:
-        _labeled('Providers Failed', ', '.join(providers_failed))
+        meta_parts.append(f'Failed: {", ".join(providers_failed)}')
+    run = p.add_run(' | '.join(meta_parts))
+    run.font.size = Pt(8)
+    run.font.color.rgb = RGBColor(0x99, 0x99, 0x99)
 
     doc.save(output_path)
     return output_path
