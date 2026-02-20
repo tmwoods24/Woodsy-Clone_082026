@@ -8,13 +8,26 @@ from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse, FileResponse
 
 from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email
-from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE, DEMO_MEMO_LIMIT, ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM
+from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE, DEMO_MEMO_LIMIT, ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR
 from web.database import create_job, get_job, list_jobs, create_user, get_user, use_invite_code, create_invite_code, update_last_login, list_users, count_user_jobs, update_user_tier
 from web.jobs import start_job
 
 router = APIRouter()
 
 UPLOAD_BASE = Path(tempfile.gettempdir()) / "vc_diligence"
+
+
+# --- Debug ---
+
+@router.get("/debug/db-path")
+async def debug_db_path():
+    """Show where the DB is stored (for debugging persistence)."""
+    return {
+        "persistent_dir": str(PERSISTENT_DIR),
+        "db_path": str(DB_PATH),
+        "db_exists": DB_PATH.exists(),
+        "volume_mounted": bool(PERSISTENT_DIR.parts),
+    }
 
 
 # --- Auth ---

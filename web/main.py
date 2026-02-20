@@ -3,13 +3,19 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from web.config import STATIC_DIR, EXTRA_CORS_ORIGINS, OUTPUT_DIR
+import logging
+from web.config import STATIC_DIR, EXTRA_CORS_ORIGINS, OUTPUT_DIR, DB_PATH, PERSISTENT_DIR
 from web.database import init_db
 from web.routes import api, pages
+
+logger = logging.getLogger("uvicorn.error")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logger.info(f"PERSISTENT_DIR = {PERSISTENT_DIR}")
+    logger.info(f"DB_PATH = {DB_PATH}")
+    logger.info(f"DB exists = {DB_PATH.exists()}")
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     await init_db()
     yield
