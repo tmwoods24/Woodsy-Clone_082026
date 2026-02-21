@@ -25,16 +25,14 @@ app = FastAPI(title="VC Diligence Agent", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://localhost:5173",
-        "https://web-production-6ed0f.up.railway.app",
-        "https://id-preview--fd70892c-d992-442f-9744-d8b90e67828a.lovable.app",
-        "https://fd70892c-d992-442f-9744-d8b90e67828a.lovableproject.com",
-        "https://woodsyai.lovable.app",
-        "https://woodsy-ai.com",
-        "https://www.woodsy-ai.com",
-    ] + EXTRA_CORS_ORIGINS,
+    allow_origin_regex=(
+        r"https://.*\.lovable\.app"
+        r"|https://.*\.lovableproject\.com"
+        r"|https://.*\.railway\.app"
+        r"|https://woodsy-ai\.com"
+        r"|https://www\.woodsy-ai\.com"
+        r"|http://localhost:\d+"
+    ),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

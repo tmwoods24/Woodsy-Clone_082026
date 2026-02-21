@@ -1,4 +1,5 @@
 import json
+import shutil
 import uuid
 import tempfile
 from pathlib import Path
@@ -9,7 +10,8 @@ from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 
 from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email
 from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE, DEMO_MEMO_LIMIT, ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR
-from web.database import create_job, get_job, list_jobs, create_user, get_user, use_invite_code, create_invite_code, update_last_login, list_users, count_user_jobs, update_user_tier, save_chat_message, get_chat_history
+from web.config import CHROMA_DB_DIR
+from web.database import create_job, get_job, list_jobs, create_user, get_user, use_invite_code, create_invite_code, update_last_login, list_users, count_user_jobs, update_user_tier, save_chat_message, get_chat_history, delete_job, rename_job
 from web.jobs import start_job
 
 router = APIRouter()
@@ -313,6 +315,69 @@ async def chat_history(job_id: str, request: Request):
 
     messages = await get_chat_history(job_id)
     return JSONResponse({"messages": messages})
+
+
+# --- Job Management ---
+
+@router.delete("/jobs/{job_id}")
+async def delete_job_endpoint(job_id: str, request: Request):
+    """Delete a job and all its associated data (outputs, vectors, chat)."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    job = await get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    # Don't allow deleting jobs that are still processing
+    if job["status"] in ("pending", "processing"):
+        raise HTTPException(status_code=400, detail="Cannot delete a job that is still processing")
+
+    # 1. Delete output files
+    if job.get("output_dir"):
+        output_path = Path(job["output_dir"])
+        if output_path.exists():
+            shutil.rmtree(output_path, ignore_errors=True)
+
+    # 2. Delete uploaded dataroom files
+    if job.get("dataroom_path"):
+        dataroom_path = Path(job["dataroom_path"])
+        # Delete the parent job folder (e.g. /tmp/vc_diligence/{job_id}/)
+        job_upload_dir = dataroom_path.parent
+        if job_upload_dir.exists():
+            shutil.rmtree(job_upload_dir, ignore_errors=True)
+
+    # 3. Delete ChromaDB collection
+    try:
+        import chromadb
+        chroma_client = chromadb.PersistentClient(path=CHROMA_DB_DIR)
+        chroma_client.delete_collection(name=f"job_{job_id}")
+    except Exception:
+        pass  # Collection may not exist (old jobs before chat feature)
+
+    # 4. Delete DB records (job + chat messages)
+    await delete_job(job_id)
+
+    return JSONResponse({"status": "deleted", "job_id": job_id})
+
+
+@router.patch("/jobs/{job_id}")
+async def update_job_endpoint(job_id: str, request: Request):
+    """Update job metadata (e.g. rename company)."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    job = await get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    body = await request.json()
+    new_name = body.get("company_name", "").strip()
+    if not new_name:
+        raise HTTPException(status_code=400, detail="Company name is required")
+
+    await rename_job(job_id, new_name)
+    return JSONResponse({"status": "updated", "job_id": job_id, "company_name": new_name})
 
 
 # --- Email ---

@@ -234,6 +234,23 @@ async def delete_chat_history(job_id: str):
         await db.commit()
 
 
+async def delete_job(job_id: str):
+    """Delete a job record and its chat messages from the database."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute("DELETE FROM chat_messages WHERE job_id = ?", (job_id,))
+        await db.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        await db.commit()
+
+
+async def rename_job(job_id: str, new_name: str):
+    """Rename a job's company name."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "UPDATE jobs SET company_name = ? WHERE id = ?", (new_name, job_id)
+        )
+        await db.commit()
+
+
 # Sync versions for use in background threads
 def update_job_sync(job_id, **fields):
     set_clause = ", ".join(f"{k} = ?" for k in fields)
