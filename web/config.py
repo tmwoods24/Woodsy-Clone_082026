@@ -13,6 +13,7 @@ STATIC_DIR = WEB_DIR / "static"
 PERSISTENT_DIR = Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH", ""))
 OUTPUT_DIR = (PERSISTENT_DIR / "outputs") if PERSISTENT_DIR.parts else (PROJECT_ROOT / "outputs")
 DB_PATH = (PERSISTENT_DIR / "jobs.db") if PERSISTENT_DIR.parts else (PROJECT_ROOT / "jobs.db")
+CHROMA_DB_DIR = str((PERSISTENT_DIR / "chroma_db") if PERSISTENT_DIR.parts else (PROJECT_ROOT / "chroma_db"))
 
 # Auth
 APP_PASSWORD = os.getenv("APP_PASSWORD", "changeme")

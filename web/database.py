@@ -1,5 +1,6 @@
 import json
 import secrets
+import uuid
 import aiosqlite
 import sqlite3
 from datetime import datetime
@@ -45,12 +46,25 @@ CREATE TABLE IF NOT EXISTS invite_codes (
 )
 """
 
+CREATE_CHAT_MESSAGES_TABLE = """
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    sources TEXT DEFAULT '[]',
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (job_id) REFERENCES jobs(id)
+)
+"""
+
 
 async def init_db():
     async with aiosqlite.connect(str(DB_PATH)) as db:
         await db.execute(CREATE_JOBS_TABLE)
         await db.execute(CREATE_USERS_TABLE)
         await db.execute(CREATE_INVITE_CODES_TABLE)
+        await db.execute(CREATE_CHAT_MESSAGES_TABLE)
         # Migrations for existing DBs
         for col, table in [("last_login TEXT", "users"), ("access_tier TEXT DEFAULT 'full'", "users")]:
             try:
@@ -180,6 +194,44 @@ async def list_jobs(limit=50) -> list[dict]:
         ) as cursor:
             rows = await cursor.fetchall()
             return [dict(row) for row in rows]
+
+
+# --- Chat Messages ---
+
+async def save_chat_message(job_id: str, role: str, content: str, sources: list = None) -> str:
+    """Save a chat message and return its ID."""
+    msg_id = uuid.uuid4().hex[:16]
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "INSERT INTO chat_messages (id, job_id, role, content, sources) VALUES (?, ?, ?, ?, ?)",
+            (msg_id, job_id, role, content, json.dumps(sources or [])),
+        )
+        await db.commit()
+    return msg_id
+
+
+async def get_chat_history(job_id: str, limit: int = 50) -> list[dict]:
+    """Return chat messages for a job, ordered by created_at ASC."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT id, role, content, sources, created_at FROM chat_messages WHERE job_id = ? ORDER BY created_at ASC LIMIT ?",
+            (job_id, limit),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            messages = []
+            for row in rows:
+                msg = dict(row)
+                msg["sources"] = json.loads(msg["sources"]) if msg["sources"] else []
+                messages.append(msg)
+            return messages
+
+
+async def delete_chat_history(job_id: str):
+    """Clear all chat messages for a job."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute("DELETE FROM chat_messages WHERE job_id = ?", (job_id,))
+        await db.commit()
 
 
 # Sync versions for use in background threads

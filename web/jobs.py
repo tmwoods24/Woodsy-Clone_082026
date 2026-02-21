@@ -98,6 +98,7 @@ def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, out
                 verbose=True,
                 founder_linkedin_urls=founder_linkedin_urls,
                 company_linkedin_url=company_linkedin_url,
+                job_id=job_id,
             )
 
         # Save outputs

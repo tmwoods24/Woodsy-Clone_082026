@@ -5,11 +5,11 @@ from pathlib import Path
 from typing import List
 
 from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 
 from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email
 from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE, DEMO_MEMO_LIMIT, ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR
-from web.database import create_job, get_job, list_jobs, create_user, get_user, use_invite_code, create_invite_code, update_last_login, list_users, count_user_jobs, update_user_tier
+from web.database import create_job, get_job, list_jobs, create_user, get_user, use_invite_code, create_invite_code, update_last_login, list_users, count_user_jobs, update_user_tier, save_chat_message, get_chat_history
 from web.jobs import start_job
 
 router = APIRouter()
@@ -262,6 +262,57 @@ async def download_result(request: Request, job_id: str, fmt: str):
         filename=file_path.name,
         media_type=media_type,
     )
+
+
+# --- Chat ---
+
+@router.post("/jobs/{job_id}/chat")
+async def chat(job_id: str, request: Request):
+    """Stream a chat response for a job (SSE)."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    job = await get_job(job_id)
+    if not job or job["status"] != "completed":
+        raise HTTPException(status_code=404, detail="Job not found or not completed")
+
+    body = await request.json()
+    user_message = body.get("message", "").strip()
+    if not user_message:
+        raise HTTPException(status_code=400, detail="Empty message")
+
+    # Model selection (default to haiku for cost efficiency)
+    from web.chat import MODEL_MAP, stream_chat_response
+
+    model_key = body.get("model", "haiku")
+    model_id = MODEL_MAP.get(model_key, MODEL_MAP["haiku"])
+
+    # Save user message to DB
+    await save_chat_message(job_id, "user", user_message)
+
+    return StreamingResponse(
+        stream_chat_response(job_id, user_message, model_id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/jobs/{job_id}/chat/history")
+async def chat_history(job_id: str, request: Request):
+    """Return all chat messages for a job."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    job = await get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    messages = await get_chat_history(job_id)
+    return JSONResponse({"messages": messages})
 
 
 # --- Email ---

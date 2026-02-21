@@ -844,6 +844,7 @@ def extract_full_memo(
     enrichment_config: Optional[EnrichmentConfig] = None,
     founder_linkedin_urls: Optional[dict] = None,
     company_linkedin_url: Optional[str] = None,
+    job_id: Optional[str] = None,
 ) -> InvestmentMemo:
     """
     Extract a complete investment memo from a data room.
@@ -891,7 +892,21 @@ def extract_full_memo(
         if verbose:
             print(f"\nStep 1.5: Indexing documents for semantic retrieval...")
 
-        rag_manager = initialize_rag(load_existing=False)
+        # Use job-specific collection so vectors persist for chat queries
+        rag_config = None
+        if job_id:
+            from rag_config import RAGConfig
+            try:
+                from web.config import CHROMA_DB_DIR
+                chroma_dir = CHROMA_DB_DIR
+            except ImportError:
+                chroma_dir = "./chroma_db"
+            rag_config = RAGConfig(
+                collection_name=f"job_{job_id}",
+                chroma_db_dir=chroma_dir,
+            )
+
+        rag_manager = initialize_rag(config=rag_config, load_existing=False)
 
         # Use intelligent caching (checks if reindexing is needed)
         rag_manager.index_with_cache(chunks, show_progress=False)
