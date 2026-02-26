@@ -46,6 +46,12 @@ try:
 except ImportError:
     DOCX_AVAILABLE = False
 
+try:
+    from openpyxl import load_workbook
+    XLSX_AVAILABLE = True
+except ImportError:
+    XLSX_AVAILABLE = False
+
 from schemas import DocumentChunk, DocumentType, SourceCategory, SOURCE_PRIORITY
 
 try:
@@ -302,6 +308,58 @@ def parse_docx(
     return chunks
 
 
+def parse_xlsx(
+    file_path: Path,
+    source_category: Optional[SourceCategory] = None,
+    min_chunk_length: int = 20
+) -> List[DocumentChunk]:
+    """Parse an Excel (.xlsx) file into DocumentChunks (one per sheet)."""
+    if not XLSX_AVAILABLE:
+        raise ImportError("openpyxl not installed. Run: pip install openpyxl")
+
+    if not file_path.exists():
+        raise FileNotFoundError(f"XLSX not found: {file_path}")
+
+    if source_category is None:
+        source_category = detect_source_category(file_path)
+
+    wb = load_workbook(file_path, read_only=True, data_only=True)
+    chunks = []
+
+    for sheet_num, sheet_name in enumerate(wb.sheetnames, start=1):
+        ws = wb[sheet_name]
+        rows = []
+        for row in ws.iter_rows(values_only=True):
+            # Convert each cell to string, skip None
+            cells = [str(cell) if cell is not None else "" for cell in row]
+            line = "\t".join(cells).strip()
+            if line:
+                rows.append(line)
+
+        content = "\n".join(rows)
+
+        if len(content) < min_chunk_length:
+            continue
+
+        chunk = DocumentChunk(
+            source_file=file_path.name,
+            source_type=DocumentType.XLSX,
+            source_category=source_category,
+            page_or_slide=sheet_num,
+            section_title=sheet_name,
+            content=content,
+            metadata={
+                "full_path": str(file_path),
+                "total_sheets": len(wb.sheetnames),
+            },
+            chunk_id=_generate_chunk_id(file_path.name, sheet_num, content)
+        )
+        chunks.append(chunk)
+
+    wb.close()
+    return chunks
+
+
 def parse_text(
     file_path: Path,
     source_category: Optional[SourceCategory] = None,
@@ -499,6 +557,8 @@ def ingest_dataroom(
         ".ppt": parse_pptx,  # Will fail if older format
         ".docx": parse_docx,
         ".doc": parse_docx,   # Will fail if older format
+        ".xlsx": parse_xlsx,
+        ".xls": parse_xlsx,   # Will fail if older format
         ".txt": parse_text,
         ".md": parse_text,
     }
