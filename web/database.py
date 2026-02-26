@@ -58,6 +58,28 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 )
 """
 
+CREATE_COMPARISONS_TABLE = """
+CREATE TABLE IF NOT EXISTS comparisons (
+    id TEXT PRIMARY KEY,
+    name TEXT,
+    job_ids TEXT NOT NULL,
+    user_email TEXT,
+    report_path TEXT,
+    created_at TEXT DEFAULT (datetime('now'))
+)
+"""
+
+CREATE_COMPARISON_MESSAGES_TABLE = """
+CREATE TABLE IF NOT EXISTS comparison_messages (
+    id TEXT PRIMARY KEY,
+    comparison_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (comparison_id) REFERENCES comparisons(id)
+)
+"""
+
 
 async def init_db():
     async with aiosqlite.connect(str(DB_PATH)) as db:
@@ -65,6 +87,8 @@ async def init_db():
         await db.execute(CREATE_USERS_TABLE)
         await db.execute(CREATE_INVITE_CODES_TABLE)
         await db.execute(CREATE_CHAT_MESSAGES_TABLE)
+        await db.execute(CREATE_COMPARISONS_TABLE)
+        await db.execute(CREATE_COMPARISON_MESSAGES_TABLE)
         # Migrations for existing DBs
         for col, table in [("last_login TEXT", "users"), ("access_tier TEXT DEFAULT 'full'", "users")]:
             try:
@@ -248,6 +272,99 @@ async def rename_job(job_id: str, new_name: str):
         await db.execute(
             "UPDATE jobs SET company_name = ? WHERE id = ?", (new_name, job_id)
         )
+        await db.commit()
+
+
+# --- Comparisons ---
+
+async def create_comparison(comparison_id: str, name: str, job_ids: list[str], user_email: str = None):
+    """Create a new comparison session."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "INSERT INTO comparisons (id, name, job_ids, user_email) VALUES (?, ?, ?, ?)",
+            (comparison_id, name, json.dumps(job_ids), user_email),
+        )
+        await db.commit()
+
+
+async def get_comparison(comparison_id: str) -> dict | None:
+    """Get a comparison by ID."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM comparisons WHERE id = ?", (comparison_id,)) as cursor:
+            row = await cursor.fetchone()
+            if row is None:
+                return None
+            result = dict(row)
+            result["job_ids"] = json.loads(result["job_ids"])
+            return result
+
+
+async def list_comparisons(user_email: str = None, limit: int = 50) -> list[dict]:
+    """List comparisons, optionally filtered by user."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        if user_email:
+            query = "SELECT * FROM comparisons WHERE user_email = ? ORDER BY created_at DESC LIMIT ?"
+            params = (user_email, limit)
+        else:
+            query = "SELECT * FROM comparisons ORDER BY created_at DESC LIMIT ?"
+            params = (limit,)
+        async with db.execute(query, params) as cursor:
+            rows = await cursor.fetchall()
+            results = []
+            for row in rows:
+                r = dict(row)
+                r["job_ids"] = json.loads(r["job_ids"])
+                results.append(r)
+            return results
+
+
+async def delete_comparison(comparison_id: str):
+    """Delete a comparison and its messages."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute("DELETE FROM comparison_messages WHERE comparison_id = ?", (comparison_id,))
+        await db.execute("DELETE FROM comparisons WHERE id = ?", (comparison_id,))
+        await db.commit()
+
+
+async def update_comparison_report_path(comparison_id: str, path: str):
+    """Set the cached report path for a comparison."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "UPDATE comparisons SET report_path = ? WHERE id = ?", (path, comparison_id)
+        )
+        await db.commit()
+
+
+async def save_comparison_message(comparison_id: str, role: str, content: str) -> str:
+    """Save a comparison chat message and return its ID."""
+    msg_id = uuid.uuid4().hex[:16]
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "INSERT INTO comparison_messages (id, comparison_id, role, content) VALUES (?, ?, ?, ?)",
+            (msg_id, comparison_id, role, content),
+        )
+        await db.commit()
+    return msg_id
+
+
+async def get_comparison_history(comparison_id: str, limit: int = 50) -> list[dict]:
+    """Return comparison chat messages ordered by created_at ASC."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT id, role, content, created_at FROM comparison_messages WHERE comparison_id = ? ORDER BY created_at ASC LIMIT ?",
+            (comparison_id, limit),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(row) for row in rows]
+
+
+async def delete_comparison_messages(comparison_id: str):
+    """Clear all chat messages for a comparison."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute("DELETE FROM comparison_messages WHERE comparison_id = ?", (comparison_id,))
         await db.commit()
 
 

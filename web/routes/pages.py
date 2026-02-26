@@ -4,7 +4,7 @@ from fastapi.templating import Jinja2Templates
 
 from web.auth import is_authenticated
 from web.config import TEMPLATES_DIR
-from web.database import get_job, list_jobs
+from web.database import get_job, list_jobs, list_comparisons
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -39,7 +39,10 @@ async def job_history_page(request: Request):
     if not is_authenticated(request):
         return RedirectResponse(url="/login", status_code=303)
     jobs = await list_jobs()
-    return templates.TemplateResponse("job_history.html", {"request": request, "jobs": jobs})
+    from web.auth import get_current_user_email
+    user_email = get_current_user_email(request)
+    comparisons = await list_comparisons(user_email)
+    return templates.TemplateResponse("job_history.html", {"request": request, "jobs": jobs, "comparisons": comparisons})
 
 
 @router.get("/admin", response_class=HTMLResponse)

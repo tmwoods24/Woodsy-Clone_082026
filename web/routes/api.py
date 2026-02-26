@@ -11,7 +11,13 @@ from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email
 from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE, DEMO_MEMO_LIMIT, ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR
 from web.config import CHROMA_DB_DIR
-from web.database import create_job, get_job, list_jobs, create_user, get_user, use_invite_code, create_invite_code, update_last_login, list_users, count_user_jobs, update_user_tier, save_chat_message, get_chat_history, delete_job, rename_job
+from web.database import (
+    create_job, get_job, list_jobs, create_user, get_user, use_invite_code,
+    create_invite_code, update_last_login, list_users, count_user_jobs,
+    update_user_tier, save_chat_message, get_chat_history, delete_job, rename_job,
+    create_comparison, get_comparison, list_comparisons, delete_comparison,
+    save_comparison_message, get_comparison_history, update_comparison_report_path,
+)
 from web.jobs import start_job
 
 router = APIRouter()
@@ -490,6 +496,177 @@ async def request_access(request: Request):
             pass  # Don't fail the request if email fails
 
     return JSONResponse({"status": "sent"})
+
+
+# --- Comparisons ---
+
+@router.post("/comparisons")
+async def create_comparison_endpoint(request: Request):
+    """Create a new comparison session from 2+ completed jobs."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    body = await request.json()
+    job_ids = body.get("job_ids", [])
+    name = body.get("name", "").strip() or None
+
+    if not isinstance(job_ids, list) or len(job_ids) < 2:
+        raise HTTPException(status_code=400, detail="At least 2 job IDs are required")
+
+    # Validate all jobs exist and are completed
+    user_email = get_current_user_email(request)
+    for jid in job_ids:
+        job = await get_job(jid)
+        if not job:
+            raise HTTPException(status_code=404, detail=f"Job {jid} not found")
+        if job["status"] != "completed":
+            raise HTTPException(status_code=400, detail=f"Job {jid} is not completed")
+
+    comparison_id = uuid.uuid4().hex[:12]
+    await create_comparison(comparison_id, name, job_ids, user_email)
+
+    return JSONResponse({"comparison_id": comparison_id, "status": "created"})
+
+
+@router.get("/comparisons")
+async def list_comparisons_endpoint(request: Request):
+    """List the current user's comparison sessions."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    user_email = get_current_user_email(request)
+    comparisons = await list_comparisons(user_email)
+    return JSONResponse({"comparisons": comparisons})
+
+
+@router.get("/comparisons/{comparison_id}")
+async def get_comparison_endpoint(comparison_id: str, request: Request):
+    """Get details of a comparison session."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    comparison = await get_comparison(comparison_id)
+    if not comparison:
+        raise HTTPException(status_code=404, detail="Comparison not found")
+
+    # Enrich with company names
+    companies = []
+    for jid in comparison["job_ids"]:
+        job = await get_job(jid)
+        companies.append({
+            "job_id": jid,
+            "company_name": job["company_name"] if job else "Unknown",
+        })
+    comparison["companies"] = companies
+
+    return JSONResponse(comparison)
+
+
+@router.delete("/comparisons/{comparison_id}")
+async def delete_comparison_endpoint(comparison_id: str, request: Request):
+    """Delete a comparison session and its chat history."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    comparison = await get_comparison(comparison_id)
+    if not comparison:
+        raise HTTPException(status_code=404, detail="Comparison not found")
+
+    # Delete cached report file if it exists
+    if comparison.get("report_path"):
+        report_path = Path(comparison["report_path"])
+        if report_path.exists():
+            report_dir = report_path.parent
+            shutil.rmtree(report_dir, ignore_errors=True)
+
+    await delete_comparison(comparison_id)
+    return JSONResponse({"status": "deleted", "comparison_id": comparison_id})
+
+
+@router.post("/comparisons/{comparison_id}/chat")
+async def comparison_chat(comparison_id: str, request: Request):
+    """Stream a comparison chat response (SSE). Uses Haiku."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    comparison = await get_comparison(comparison_id)
+    if not comparison:
+        raise HTTPException(status_code=404, detail="Comparison not found")
+
+    body = await request.json()
+    user_message = body.get("message", "").strip()
+    if not user_message:
+        raise HTTPException(status_code=400, detail="Empty message")
+
+    # Save user message
+    await save_comparison_message(comparison_id, "user", user_message)
+
+    from web.comparison import stream_comparison_response
+
+    return StreamingResponse(
+        stream_comparison_response(comparison_id, user_message),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/comparisons/{comparison_id}/chat/history")
+async def comparison_chat_history(comparison_id: str, request: Request):
+    """Return all chat messages for a comparison."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    comparison = await get_comparison(comparison_id)
+    if not comparison:
+        raise HTTPException(status_code=404, detail="Comparison not found")
+
+    messages = await get_comparison_history(comparison_id)
+    return JSONResponse({"messages": messages})
+
+
+@router.get("/comparisons/{comparison_id}/download")
+async def download_comparison_report(comparison_id: str, request: Request):
+    """Download the comparison DOCX report. Generates on first request."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    comparison = await get_comparison(comparison_id)
+    if not comparison:
+        raise HTTPException(status_code=404, detail="Comparison not found")
+
+    # Check for cached report
+    report_path = comparison.get("report_path")
+    if report_path and Path(report_path).exists():
+        return FileResponse(
+            path=report_path,
+            filename="comparison_report.docx",
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+
+    # Generate the report
+    from web.comparison import generate_comparison_report
+
+    try:
+        report_path = generate_comparison_report(
+            comparison_id=comparison_id,
+            job_ids=comparison["job_ids"],
+            name=comparison.get("name"),
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Report generation failed: {e}")
+
+    # Cache the path
+    await update_comparison_report_path(comparison_id, report_path)
+
+    return FileResponse(
+        path=report_path,
+        filename="comparison_report.docx",
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
 
 
 # --- Admin ---

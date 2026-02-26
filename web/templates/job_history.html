@@ -12,6 +12,7 @@
     <table class="jobs-table">
         <thead>
             <tr>
+                <th class="col-select"></th>
                 <th>Company</th>
                 <th>Status</th>
                 <th>Model</th>
@@ -23,6 +24,14 @@
         <tbody>
             {% for job in jobs %}
             <tr>
+                <td>
+                    {% if job.status == 'completed' %}
+                    <input type="checkbox" class="compare-check"
+                           data-job-id="{{ job.id }}"
+                           data-company="{{ job.company_name }}"
+                           onchange="onCheckboxChange(this)">
+                    {% endif %}
+                </td>
                 <td><a href="/jobs/{{ job.id }}">{{ job.company_name }}</a></td>
                 <td><span class="badge badge-{{ job.status }}">{{ job.status | capitalize }}</span></td>
                 <td>{{ job.model }}</td>
@@ -45,5 +54,330 @@
         <a href="/" class="btn btn-primary">Generate your first memo</a>
     </div>
     {% endif %}
+
+    {% if comparisons %}
+    <div class="past-comparisons">
+        <h2>Past Comparisons</h2>
+        <div class="comparisons-list">
+            {% for comp in comparisons %}
+            <div class="comparison-card" onclick="resumeComparison('{{ comp.id }}')">
+                <span class="comparison-name">{{ comp.name or 'Untitled Comparison' }}</span>
+                <span class="comparison-date">{{ comp.created_at }}</span>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
 </div>
+
+<!-- Floating comparison action bar -->
+<div id="compare-bar" class="compare-bar hidden">
+    <span id="compare-count">0 selected</span>
+    <button id="compare-btn" class="btn btn-primary" onclick="startComparison()" disabled>Compare</button>
+    <button class="btn btn-secondary" onclick="clearSelection()">Clear</button>
+</div>
+
+<!-- Comparison chat side panel -->
+<div id="comparison-chat-panel" class="chat-panel hidden">
+    <div class="chat-header">
+        <h3 id="comparison-chat-title">Deal Comparison</h3>
+        <button class="chat-close-btn" onclick="closeComparisonChat()">&times;</button>
+    </div>
+
+    <div id="comparison-messages" class="chat-messages"></div>
+
+    <div class="chat-input-area">
+        <textarea id="comparison-input" placeholder="Ask a comparison question..." rows="2"
+            onkeydown="handleComparisonKeydown(event)"></textarea>
+        <button id="comparison-send-btn" onclick="sendComparisonMessage()">Send</button>
+    </div>
+    <div class="chat-actions">
+        <button id="download-comparison-btn" class="btn btn-small btn-secondary" onclick="downloadComparisonReport()">
+            Download Report
+        </button>
+    </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/app.js"></script>
+<script>
+// ============================================================
+// Deal Comparison — Selection, Chat, and Report Download
+// ============================================================
+
+let selectedJobs = [];
+let currentComparisonId = null;
+let comparisonChatLoaded = false;
+
+// --- Selection ---
+
+function onCheckboxChange(checkbox) {
+    const jobId = checkbox.dataset.jobId;
+    const company = checkbox.dataset.company;
+
+    if (checkbox.checked) {
+        selectedJobs.push({ id: jobId, company_name: company });
+    } else {
+        selectedJobs = selectedJobs.filter(j => j.id !== jobId);
+    }
+    updateCompareBar();
+}
+
+function updateCompareBar() {
+    const bar = document.getElementById('compare-bar');
+    const count = document.getElementById('compare-count');
+    const btn = document.getElementById('compare-btn');
+
+    if (selectedJobs.length >= 2) {
+        bar.classList.remove('hidden');
+        count.textContent = selectedJobs.length + ' selected';
+        btn.disabled = false;
+    } else if (selectedJobs.length === 1) {
+        bar.classList.remove('hidden');
+        count.textContent = '1 selected (need 2+)';
+        btn.disabled = true;
+    } else {
+        bar.classList.add('hidden');
+    }
+}
+
+function clearSelection() {
+    selectedJobs = [];
+    document.querySelectorAll('.compare-check').forEach(cb => cb.checked = false);
+    updateCompareBar();
+}
+
+// --- Comparison lifecycle ---
+
+async function startComparison() {
+    const jobIds = selectedJobs.map(j => j.id);
+    const names = selectedJobs.map(j => j.company_name);
+    const compName = names.join(' vs ');
+
+    const btn = document.getElementById('compare-btn');
+    btn.disabled = true;
+    btn.textContent = 'Creating...';
+
+    try {
+        const res = await fetch('/api/comparisons', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ job_ids: jobIds, name: compName }),
+        });
+
+        if (!res.ok) {
+            const data = await res.json();
+            throw new Error(data.detail || 'Failed to create comparison');
+        }
+
+        const data = await res.json();
+        currentComparisonId = data.comparison_id;
+        comparisonChatLoaded = false;
+
+        // Open chat panel
+        document.getElementById('comparison-chat-title').textContent = compName;
+        document.getElementById('comparison-messages').innerHTML = '';
+        document.getElementById('comparison-chat-panel').classList.remove('hidden');
+        document.getElementById('compare-bar').classList.add('hidden');
+        document.getElementById('comparison-input').focus();
+
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Compare';
+    }
+}
+
+async function resumeComparison(comparisonId) {
+    currentComparisonId = comparisonId;
+    comparisonChatLoaded = false;
+
+    try {
+        const res = await fetch('/api/comparisons/' + comparisonId);
+        if (!res.ok) throw new Error('Comparison not found');
+        const data = await res.json();
+
+        const title = data.name || 'Deal Comparison';
+        document.getElementById('comparison-chat-title').textContent = title;
+        document.getElementById('comparison-messages').innerHTML = '';
+        document.getElementById('comparison-chat-panel').classList.remove('hidden');
+
+        // Load chat history
+        await loadComparisonHistory();
+        document.getElementById('comparison-input').focus();
+
+    } catch (e) {
+        alert(e.message);
+    }
+}
+
+async function loadComparisonHistory() {
+    if (!currentComparisonId) return;
+    try {
+        const res = await fetch('/api/comparisons/' + currentComparisonId + '/chat/history');
+        const data = await res.json();
+        const container = document.getElementById('comparison-messages');
+        container.innerHTML = '';
+        for (const msg of data.messages) {
+            appendComparisonMessage(msg.role, msg.content);
+        }
+        scrollComparisonToBottom();
+        comparisonChatLoaded = true;
+    } catch (e) {
+        console.error('Failed to load comparison history:', e);
+    }
+}
+
+function appendComparisonMessage(role, content) {
+    const container = document.getElementById('comparison-messages');
+    const div = document.createElement('div');
+    div.className = 'chat-message ' + role;
+
+    if (role === 'assistant') {
+        div.innerHTML = renderComparisonMarkdown(content);
+    } else {
+        div.textContent = content;
+    }
+
+    container.appendChild(div);
+    return div;
+}
+
+function renderComparisonMarkdown(text) {
+    return text
+        .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*(.*?)\*/g, '<em>$1</em>')
+        .replace(/\n- /g, '\n&bull; ')
+        .replace(/\n/g, '<br>');
+}
+
+async function sendComparisonMessage() {
+    const input = document.getElementById('comparison-input');
+    const sendBtn = document.getElementById('comparison-send-btn');
+    const message = input.value.trim();
+
+    if (!message || !currentComparisonId) return;
+
+    input.value = '';
+    input.disabled = true;
+    sendBtn.disabled = true;
+
+    appendComparisonMessage('user', message);
+    scrollComparisonToBottom();
+
+    const assistantDiv = appendComparisonMessage('assistant', '');
+    assistantDiv.classList.add('streaming');
+
+    try {
+        const response = await fetch('/api/comparisons/' + currentComparisonId + '/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: message }),
+        });
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let fullText = '';
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop();
+
+            for (const line of lines) {
+                if (line.startsWith('event: token')) continue;
+                if (line.startsWith('data: ')) {
+                    try {
+                        const data = JSON.parse(line.slice(6));
+                        if (data.text) {
+                            fullText += data.text;
+                            assistantDiv.innerHTML = renderComparisonMarkdown(fullText);
+                            scrollComparisonToBottom();
+                        }
+                    } catch (e) { /* ignore parse errors */ }
+                }
+                if (line.startsWith('event: done')) {
+                    assistantDiv.classList.remove('streaming');
+                }
+                if (line.startsWith('event: error')) {
+                    // Next data line has error info
+                }
+            }
+        }
+
+        assistantDiv.classList.remove('streaming');
+
+    } catch (e) {
+        assistantDiv.textContent = 'Error: Could not get a response. Please try again.';
+        assistantDiv.classList.remove('streaming');
+        console.error('Comparison chat error:', e);
+    } finally {
+        input.disabled = false;
+        sendBtn.disabled = false;
+        input.focus();
+    }
+}
+
+function handleComparisonKeydown(event) {
+    if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        sendComparisonMessage();
+    }
+}
+
+function closeComparisonChat() {
+    document.getElementById('comparison-chat-panel').classList.add('hidden');
+    currentComparisonId = null;
+    // Re-show the compare bar if jobs are still selected
+    if (selectedJobs.length > 0) {
+        updateCompareBar();
+    }
+}
+
+function scrollComparisonToBottom() {
+    const container = document.getElementById('comparison-messages');
+    container.scrollTop = container.scrollHeight;
+}
+
+// --- Report download ---
+
+async function downloadComparisonReport() {
+    if (!currentComparisonId) return;
+
+    const btn = document.getElementById('download-comparison-btn');
+    btn.disabled = true;
+    btn.textContent = 'Generating...';
+
+    try {
+        const res = await fetch('/api/comparisons/' + currentComparisonId + '/download');
+        if (!res.ok) {
+            const data = await res.json();
+            throw new Error(data.detail || 'Download failed');
+        }
+
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'comparison_report.docx';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Download Report';
+    }
+}
+</script>
 {% endblock %}
