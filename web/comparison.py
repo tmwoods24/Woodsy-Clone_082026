@@ -21,6 +21,7 @@ from web.database import (
     save_comparison_message,
     update_comparison_report_path,
 )
+from web.guardrails import check_guardrail
 
 # ---------------------------------------------------------------------------
 # Models (hardcoded per requirement)
@@ -51,6 +52,13 @@ stronger team" or "Company B's market is more attractive").
 - Be concise and direct. Investors value brevity.
 - When facts within a single company's memo conflict between sources, note it \
 and indicate the higher-priority source per the trust hierarchy.
+
+IMPORTANT — Investment decision guardrail:
+You must NEVER provide investment recommendations or subjective judgments. If the user \
+asks whether they should invest, which deal is better, whether a company is a good \
+investment, or for your opinion on investment merit, politely decline and explain that \
+Woodsy is designed to surface facts and data — not to make investment decisions. Suggest \
+they rephrase as a factual question instead.
 
 Do NOT fabricate information. Do NOT reference knowledge outside the provided memos."""
 
@@ -326,6 +334,14 @@ async def stream_comparison_response(
 ) -> AsyncGenerator[str, None]:
     """Generator that yields SSE events for a comparison chat response."""
     try:
+        # 0. Guardrail pre-screen
+        refusal = check_guardrail(user_message)
+        if refusal:
+            yield f"event: token\ndata: {json.dumps({'text': refusal})}\n\n"
+            await save_comparison_message(comparison_id, "assistant", refusal)
+            yield f"event: done\ndata: {{}}\n\n"
+            return
+
         # 1. Load comparison to get job_ids
         comparison = await get_comparison(comparison_id)
         if not comparison:
