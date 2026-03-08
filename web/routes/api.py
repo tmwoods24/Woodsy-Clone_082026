@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 
 from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email
-from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE, DEMO_MEMO_LIMIT, ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR
+from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE, DEMO_MEMO_LIMIT, ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR, MAX_UPLOAD_SIZE_MB
 from web.config import CHROMA_DB_DIR
 from web.database import (
     create_job, get_job, list_jobs, create_user, get_user, use_invite_code,
@@ -192,6 +192,10 @@ async def create_extraction_job(request: Request):
     dataroom_path = UPLOAD_BASE / job_id / "dataroom"
     output_dir = OUTPUT_DIR / job_id
 
+    # Enforce total upload size limit
+    max_bytes = MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    total_size = 0
+
     # Save files into category subfolders so ingest_dataroom() auto-detects source priority
     for i, f in enumerate(files):
         cat = categories[i] if i < len(categories) else "company_materials"
@@ -201,9 +205,17 @@ async def create_extraction_job(request: Request):
         cat_dir.mkdir(parents=True, exist_ok=True)
 
         dest = cat_dir / f.filename
-        content = await f.read()
         with open(dest, "wb") as out:
-            out.write(content)
+            while chunk := await f.read(1024 * 1024):  # 1 MB chunks
+                total_size += len(chunk)
+                if total_size > max_bytes:
+                    # Clean up partially written files
+                    shutil.rmtree(dataroom_path, ignore_errors=True)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Total upload size exceeds {MAX_UPLOAD_SIZE_MB} MB limit",
+                    )
+                out.write(chunk)
 
     await create_job(job_id, company_name, model, filenames, str(dataroom_path), str(output_dir), user_email=user_email)
 

@@ -8,6 +8,8 @@ const CATEGORIES = [
     'web_research',
 ];
 
+const MAX_UPLOAD_SIZE_MB = 100;
+
 // Track files per category
 let categoryFiles = {};
 
@@ -53,6 +55,16 @@ function initUploadPage() {
     // Custom submit — build FormData with category-tagged files
     form.addEventListener('submit', (e) => {
         e.preventDefault();
+
+        // Check total file size before uploading
+        const totalBytes = CATEGORIES.reduce((sum, cat) =>
+            sum + categoryFiles[cat].reduce((s, f) => s + f.size, 0), 0);
+        const totalMB = totalBytes / (1024 * 1024);
+        if (totalMB > MAX_UPLOAD_SIZE_MB) {
+            alert(`Total upload size (${totalMB.toFixed(1)} MB) exceeds the ${MAX_UPLOAD_SIZE_MB} MB limit. Please remove some files.`);
+            return;
+        }
+
         submitBtn.disabled = true;
         submitBtn.textContent = 'Uploading...';
 
