@@ -44,8 +44,7 @@ If nothing relevant is found in the retrieved documents, say so explicitly. \
 Do NOT infer, speculate, or reference information not present in the retrieved passages. \
 Do NOT provide investment opinions or recommendations."""
 
-# Model used for all dataroom Q&A — Haiku is fast and this is retrieval-grounded work
-MODEL_ID = "claude-haiku-4-5-20251001"
+DEFAULT_MODEL_ID = "claude-haiku-4-5-20251001"
 
 # Queries containing these phrases trigger exhaustive retrieval (top_k=50 instead of 20)
 _EXHAUSTIVE_RE = re.compile(
@@ -228,6 +227,7 @@ def _build_messages(
 async def stream_chat_response(
     dataroom_id: str,
     user_message: str,
+    model_id: str = DEFAULT_MODEL_ID,
     user_email: str = None,
 ) -> AsyncGenerator[str, None]:
     """Yield SSE events for a dataroom Q&A response."""
@@ -261,7 +261,7 @@ async def stream_chat_response(
         full_response = ""
 
         with client.messages.stream(
-            model=MODEL_ID,
+            model=model_id,
             max_tokens=2048,
             system=DATAROOM_SYSTEM_PROMPT,
             messages=messages,
@@ -279,7 +279,7 @@ async def stream_chat_response(
                 context_type="dataroom_chat",
                 context_id=dataroom_id,
                 user_email=user_email,
-                model=MODEL_ID,
+                model=model_id,
                 input_tokens=usage.input_tokens,
                 output_tokens=usage.output_tokens,
             )

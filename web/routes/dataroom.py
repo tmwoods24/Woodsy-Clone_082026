@@ -178,13 +178,14 @@ async def api_dataroom_chat(request: Request, dataroom_id: str):
     user_message = (body.get("message") or "").strip()
     if not user_message:
         raise HTTPException(status_code=400, detail="message is required")
+    model_id = body.get("model", "claude-haiku-4-5-20251001")
 
     # Persist the user turn before streaming so it appears in history immediately
     await save_dataroom_message(dataroom_id, "user", user_message)
 
     user_email = get_current_user_email(request)
     return StreamingResponse(
-        stream_chat_response(dataroom_id, user_message, user_email=user_email),
+        stream_chat_response(dataroom_id, user_message, model_id=model_id, user_email=user_email),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
