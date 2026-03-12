@@ -93,6 +93,56 @@ CREATE TABLE IF NOT EXISTS token_usage (
 )
 """
 
+CREATE_PLANS_TABLE = """
+CREATE TABLE IF NOT EXISTS plans (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    price_cents INTEGER NOT NULL,
+    memo_limit INTEGER NOT NULL,
+    credit_limit INTEGER NOT NULL,
+    template_limit INTEGER,
+    allowed_models TEXT DEFAULT '[]',
+    rollover INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT DEFAULT (datetime('now'))
+)
+"""
+
+CREATE_SUBSCRIPTIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id TEXT PRIMARY KEY,
+    user_email TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    current_period_start TEXT,
+    current_period_end TEXT,
+    stripe_subscription_id TEXT,
+    stripe_customer_id TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (user_email) REFERENCES users(email),
+    FOREIGN KEY (plan_id) REFERENCES plans(id)
+)
+"""
+
+CREATE_USAGE_TABLE = """
+CREATE TABLE IF NOT EXISTS usage (
+    id TEXT PRIMARY KEY,
+    user_email TEXT NOT NULL,
+    period_start TEXT NOT NULL,
+    memo_runs_used INTEGER NOT NULL DEFAULT 0,
+    chat_credits_used INTEGER NOT NULL DEFAULT 0,
+    rollover_credits INTEGER NOT NULL DEFAULT 0,
+    top_up_credits INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (user_email) REFERENCES users(email)
+)
+"""
+
+SEED_PLANS = [
+    ("plan_pony",     "Pony",     1400,  1,  100, None, "[]", 0),
+    ("plan_centaur",  "Centaur",  2900,  5,  200, None, "[]", 0),
+    ("plan_unicorn",  "Unicorn",  5900, 10,  600, None, "[]", 1),
+]
+
 
 async def init_db():
     async with aiosqlite.connect(str(DB_PATH)) as db:
@@ -103,6 +153,16 @@ async def init_db():
         await db.execute(CREATE_COMPARISONS_TABLE)
         await db.execute(CREATE_COMPARISON_MESSAGES_TABLE)
         await db.execute(CREATE_TOKEN_USAGE_TABLE)
+        await db.execute(CREATE_PLANS_TABLE)
+        await db.execute(CREATE_SUBSCRIPTIONS_TABLE)
+        await db.execute(CREATE_USAGE_TABLE)
+        # Seed plan definitions (INSERT OR IGNORE so re-runs are safe)
+        await db.executemany(
+            """INSERT OR IGNORE INTO plans
+               (id, name, price_cents, memo_limit, credit_limit, template_limit, allowed_models, rollover)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            SEED_PLANS,
+        )
         # Migrations for existing DBs
         for col, table in [("last_login TEXT", "users"), ("access_tier TEXT DEFAULT 'full'", "users")]:
             try:
@@ -467,6 +527,102 @@ async def get_token_usage_by_user(user_email: str) -> list[dict]:
         ) as cursor:
             rows = await cursor.fetchall()
             return [dict(row) for row in rows]
+
+
+# --- Plans, Subscriptions, Usage ---
+
+async def get_user_plan(user_email: str) -> dict | None:
+    """Return the active plan for a user, or None if no active subscription."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """SELECT p.*, s.status AS subscription_status,
+                      s.current_period_start, s.current_period_end,
+                      s.stripe_subscription_id, s.stripe_customer_id
+               FROM subscriptions s
+               JOIN plans p ON s.plan_id = p.id
+               WHERE s.user_email = ? AND s.status = 'active'
+               ORDER BY s.created_at DESC
+               LIMIT 1""",
+            (user_email,),
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+async def get_user_usage(user_email: str, period_start: str = None) -> dict | None:
+    """
+    Return the usage row for a user's current billing period.
+    If period_start is omitted, uses the period_start from the active subscription.
+    Creates the row if it doesn't exist yet.
+    """
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+
+        if period_start is None:
+            async with db.execute(
+                "SELECT current_period_start FROM subscriptions WHERE user_email = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1",
+                (user_email,),
+            ) as cursor:
+                sub = await cursor.fetchone()
+            period_start = sub["current_period_start"] if sub else datetime.utcnow().strftime("%Y-%m-%d")
+
+        async with db.execute(
+            "SELECT * FROM usage WHERE user_email = ? AND period_start = ?",
+            (user_email, period_start),
+        ) as cursor:
+            row = await cursor.fetchone()
+
+        if row:
+            return dict(row)
+
+        # Create row for this period on first access
+        usage_id = uuid.uuid4().hex[:16]
+        await db.execute(
+            "INSERT INTO usage (id, user_email, period_start) VALUES (?, ?, ?)",
+            (usage_id, user_email, period_start),
+        )
+        await db.commit()
+
+        async with db.execute(
+            "SELECT * FROM usage WHERE id = ?", (usage_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return dict(row) if row else None
+
+
+async def increment_memo_usage(user_email: str) -> int:
+    """
+    Increment memo_runs_used for the user's current billing period.
+    Returns the updated count.
+    """
+    usage = await get_user_usage(user_email)
+    if not usage:
+        return 0
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "UPDATE usage SET memo_runs_used = memo_runs_used + 1 WHERE id = ?",
+            (usage["id"],),
+        )
+        await db.commit()
+    return usage["memo_runs_used"] + 1
+
+
+async def increment_credit_usage(user_email: str, amount: int) -> int:
+    """
+    Increment chat_credits_used for the user's current billing period.
+    Returns the updated count.
+    """
+    usage = await get_user_usage(user_email)
+    if not usage:
+        return 0
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "UPDATE usage SET chat_credits_used = chat_credits_used + ? WHERE id = ?",
+            (amount, usage["id"]),
+        )
+        await db.commit()
+    return usage["chat_credits_used"] + amount
 
 
 # Sync versions for use in background threads
