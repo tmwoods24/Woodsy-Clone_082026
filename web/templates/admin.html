@@ -53,6 +53,25 @@
             <tbody></tbody>
         </table>
         <p id="no-jobs" class="empty-state" style="display:none">No memos generated yet.</p>
+
+        <h2 style="margin-top:2rem">API Cost by User</h2>
+        <table class="jobs-table" id="usage-table">
+            <thead>
+                <tr>
+                    <th>User</th>
+                    <th>Context</th>
+                    <th>Model</th>
+                    <th>Calls</th>
+                    <th>Input Tokens</th>
+                    <th>Output Tokens</th>
+                    <th>Est. Cost (USD)</th>
+                    <th>Last Call</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+        <p id="no-usage" class="empty-state" style="display:none">No API usage recorded yet.</p>
+        <p id="usage-total" style="margin-top:.75rem;font-weight:600;text-align:right"></p>
     </div>
 </div>
 {% endblock %}
@@ -74,6 +93,7 @@ function loadAdmin() {
             document.getElementById('dashboard').style.display = 'block';
             renderUsers(data.users);
             renderJobs(data.jobs);
+            renderTokenUsage(data.token_usage || []);
         })
         .catch(() => {
             const err = document.getElementById('auth-error');
@@ -124,6 +144,42 @@ function renderJobs(jobs) {
             <td>${j.completed_at || '—'}</td>
         </tr>
     `).join('');
+}
+
+function renderTokenUsage(rows) {
+    const table = document.getElementById('usage-table');
+    const tbody = table.querySelector('tbody');
+    const empty = document.getElementById('no-usage');
+    const total = document.getElementById('usage-total');
+
+    if (!rows.length) {
+        empty.style.display = 'block';
+        table.style.display = 'none';
+        return;
+    }
+
+    const CONTEXT_LABELS = {
+        chat: 'Memo Chat',
+        dataroom_chat: 'Deal Room Chat',
+        comparison_chat: 'Comparison Chat',
+        comparison_report: 'Comparison Report',
+    };
+
+    tbody.innerHTML = rows.map(r => `
+        <tr>
+            <td>${r.user_email || '—'}</td>
+            <td>${CONTEXT_LABELS[r.context_type] || r.context_type}</td>
+            <td style="font-size:.8rem;color:#888">${r.model || '—'}</td>
+            <td style="text-align:right">${r.api_calls.toLocaleString()}</td>
+            <td style="text-align:right">${r.total_input.toLocaleString()}</td>
+            <td style="text-align:right">${r.total_output.toLocaleString()}</td>
+            <td style="text-align:right;font-weight:600">$${r.estimated_cost_usd.toFixed(4)}</td>
+            <td style="font-size:.8rem;color:#888">${(r.last_call || '').replace('T', ' ').slice(0, 16)}</td>
+        </tr>
+    `).join('');
+
+    const grandTotal = rows.reduce((sum, r) => sum + r.estimated_cost_usd, 0);
+    total.textContent = `Total estimated cost: $${grandTotal.toFixed(4)}`;
 }
 
 function upgradeUser(email, btn) {

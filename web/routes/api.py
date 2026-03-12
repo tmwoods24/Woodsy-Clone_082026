@@ -17,6 +17,7 @@ from web.database import (
     update_user_tier, save_chat_message, get_chat_history, delete_job, rename_job,
     create_comparison, get_comparison, list_comparisons, delete_comparison,
     save_comparison_message, get_comparison_history, update_comparison_report_path,
+    get_token_usage_summary,
 )
 from web.jobs import start_job
 
@@ -49,6 +50,8 @@ async def generate_invite(request: Request):
         raise HTTPException(status_code=403, detail="Forbidden")
     code = await create_invite_code()
     return JSONResponse({"invite_code": code})
+
+
 
 
 @router.post("/auth/signup")
@@ -310,8 +313,9 @@ async def chat(job_id: str, request: Request):
     # Save user message to DB
     await save_chat_message(job_id, "user", user_message)
 
+    user_email = get_current_user_email(request)
     return StreamingResponse(
-        stream_chat_response(job_id, user_message, model_id),
+        stream_chat_response(job_id, user_message, model_id, user_email=user_email),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -683,15 +687,31 @@ async def download_comparison_report(comparison_id: str, request: Request):
 
 # --- Admin ---
 
+COST_PER_MTok = {
+    "claude-haiku-4-5-20251001":  {"input": 0.80,  "output": 4.00},
+    "claude-sonnet-4-5-20250929": {"input": 3.00,  "output": 15.00},
+    "claude-sonnet-4-6":          {"input": 3.00,  "output": 15.00},
+    "claude-opus-4-6":            {"input": 15.00, "output": 75.00},
+}
+
+
 @router.get("/admin/data")
 async def admin_data(request: Request):
-    """Return users and jobs for the admin dashboard. Requires APP_SECRET_KEY."""
+    """Return users, jobs, and token usage for the admin dashboard. Requires APP_SECRET_KEY."""
     auth = request.headers.get("Authorization", "")
     if auth != APP_SECRET_KEY:
         raise HTTPException(status_code=403, detail="Forbidden")
     users = await list_users()
     jobs = await list_jobs(limit=200)
-    return JSONResponse({"users": users, "jobs": jobs})
+    token_usage = await get_token_usage_summary()
+    for row in token_usage:
+        p = COST_PER_MTok.get(row.get("model") or "", {"input": 3.00, "output": 15.00})
+        row["estimated_cost_usd"] = round(
+            (row["total_input"] / 1_000_000) * p["input"]
+            + (row["total_output"] / 1_000_000) * p["output"],
+            4,
+        )
+    return JSONResponse({"users": users, "jobs": jobs, "token_usage": token_usage})
 
 
 @router.post("/admin/upgrade")

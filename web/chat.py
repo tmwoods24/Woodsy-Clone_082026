@@ -14,7 +14,7 @@ import anthropic
 from rag_setup import RAGManager
 from rag_config import RAGConfig
 from web.config import CHROMA_DB_DIR, OUTPUT_DIR
-from web.database import get_chat_history, save_chat_message
+from web.database import get_chat_history, save_chat_message, log_token_usage
 from web.guardrails import check_guardrail
 
 
@@ -203,6 +203,7 @@ async def stream_chat_response(
     job_id: str,
     user_message: str,
     model_id: str,
+    user_email: str = None,
 ) -> AsyncGenerator[str, None]:
     """Generator that yields SSE events for a chat response."""
     try:
@@ -247,6 +248,14 @@ async def stream_chat_response(
             final_message = stream.get_final_message()
             usage = final_message.usage
             print(f"[chat] tokens — input: {usage.input_tokens:,} | output: {usage.output_tokens:,} | total: {usage.input_tokens + usage.output_tokens:,}")
+            await log_token_usage(
+                context_type="chat",
+                context_id=job_id,
+                user_email=user_email,
+                model=model_id,
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+            )
 
         # 6. Send top sources used
         top_sources = chunks[:5]

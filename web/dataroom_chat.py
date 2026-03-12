@@ -20,6 +20,7 @@ from rag_setup import RAGManager
 from rag_config import RAGConfig
 from web.config import CHROMA_DB_DIR
 from web.dataroom_db import get_dataroom_history, save_dataroom_message
+from web.database import log_token_usage
 from web.guardrails import check_guardrail
 
 
@@ -227,6 +228,7 @@ def _build_messages(
 async def stream_chat_response(
     dataroom_id: str,
     user_message: str,
+    user_email: str = None,
 ) -> AsyncGenerator[str, None]:
     """Yield SSE events for a dataroom Q&A response."""
     try:
@@ -272,6 +274,14 @@ async def stream_chat_response(
             print(
                 f"[dataroom chat] tokens — "
                 f"input: {usage.input_tokens:,} | output: {usage.output_tokens:,}"
+            )
+            await log_token_usage(
+                context_type="dataroom_chat",
+                context_id=dataroom_id,
+                user_email=user_email,
+                model=MODEL_ID,
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
             )
 
         # Send full snippets so the frontend can render expandable source cards.

@@ -20,6 +20,8 @@ from web.database import (
     get_comparison_history,
     save_comparison_message,
     update_comparison_report_path,
+    log_token_usage,
+    log_token_usage_sync,
 )
 from web.guardrails import check_guardrail
 
@@ -379,6 +381,16 @@ async def stream_comparison_response(
             for text in stream.text_stream:
                 full_response += text
                 yield f"event: token\ndata: {json.dumps({'text': text})}\n\n"
+            final = stream.get_final_message()
+            usage = final.usage
+            await log_token_usage(
+                context_type="comparison_chat",
+                context_id=comparison_id,
+                user_email=comparison.get("user_email"),
+                model=CHAT_MODEL,
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+            )
 
         # 6. Save assistant message
         await save_comparison_message(comparison_id, "assistant", full_response)
@@ -722,6 +734,13 @@ def generate_comparison_report(comparison_id: str, job_ids: list[str], name: str
             ],
         )
         observations_text = response.content[0].text
+        log_token_usage_sync(
+            context_type="comparison_report",
+            context_id=comparison_id,
+            model=REPORT_MODEL,
+            input_tokens=response.usage.input_tokens,
+            output_tokens=response.usage.output_tokens,
+        )
     except Exception as e:
         observations_text = f"[Observations could not be generated: {e}]"
 

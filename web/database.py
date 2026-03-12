@@ -80,6 +80,19 @@ CREATE TABLE IF NOT EXISTS comparison_messages (
 )
 """
 
+CREATE_TOKEN_USAGE_TABLE = """
+CREATE TABLE IF NOT EXISTS token_usage (
+    id TEXT PRIMARY KEY,
+    user_email TEXT,
+    context_type TEXT NOT NULL,
+    context_id TEXT,
+    model TEXT,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT DEFAULT (datetime('now'))
+)
+"""
+
 
 async def init_db():
     async with aiosqlite.connect(str(DB_PATH)) as db:
@@ -89,6 +102,7 @@ async def init_db():
         await db.execute(CREATE_CHAT_MESSAGES_TABLE)
         await db.execute(CREATE_COMPARISONS_TABLE)
         await db.execute(CREATE_COMPARISON_MESSAGES_TABLE)
+        await db.execute(CREATE_TOKEN_USAGE_TABLE)
         # Migrations for existing DBs
         for col, table in [("last_login TEXT", "users"), ("access_tier TEXT DEFAULT 'full'", "users")]:
             try:
@@ -366,6 +380,93 @@ async def delete_comparison_messages(comparison_id: str):
     async with aiosqlite.connect(str(DB_PATH)) as db:
         await db.execute("DELETE FROM comparison_messages WHERE comparison_id = ?", (comparison_id,))
         await db.commit()
+
+
+# --- Token Usage ---
+
+async def log_token_usage(
+    context_type: str,
+    input_tokens: int,
+    output_tokens: int,
+    context_id: str = None,
+    user_email: str = None,
+    model: str = None,
+):
+    """Persist a single API call's token counts."""
+    entry_id = uuid.uuid4().hex[:16]
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            """INSERT INTO token_usage
+               (id, user_email, context_type, context_id, model, input_tokens, output_tokens)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (entry_id, user_email, context_type, context_id, model, input_tokens, output_tokens),
+        )
+        await db.commit()
+
+
+def log_token_usage_sync(
+    context_type: str,
+    input_tokens: int,
+    output_tokens: int,
+    context_id: str = None,
+    user_email: str = None,
+    model: str = None,
+):
+    """Sync version for use in background threads (e.g. report generation)."""
+    entry_id = uuid.uuid4().hex[:16]
+    conn = sqlite3.connect(str(DB_PATH))
+    try:
+        conn.execute(
+            """INSERT INTO token_usage
+               (id, user_email, context_type, context_id, model, input_tokens, output_tokens)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (entry_id, user_email, context_type, context_id, model, input_tokens, output_tokens),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def get_token_usage_summary() -> list[dict]:
+    """Total tokens and estimated cost grouped by user and context type."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """SELECT
+                   user_email,
+                   context_type,
+                   model,
+                   COUNT(*) AS api_calls,
+                   SUM(input_tokens) AS total_input,
+                   SUM(output_tokens) AS total_output,
+                   SUM(input_tokens + output_tokens) AS total_tokens,
+                   MIN(created_at) AS first_call,
+                   MAX(created_at) AS last_call
+               FROM token_usage
+               GROUP BY user_email, context_type, model
+               ORDER BY user_email, last_call DESC"""
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(row) for row in rows]
+
+
+async def get_token_usage_by_user(user_email: str) -> list[dict]:
+    """All token usage rows for a specific user, newest first."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """SELECT context_type, context_id, model,
+                      input_tokens, output_tokens,
+                      input_tokens + output_tokens AS total_tokens,
+                      created_at
+               FROM token_usage
+               WHERE user_email = ?
+               ORDER BY created_at DESC
+               LIMIT 500""",
+            (user_email,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(row) for row in rows]
 
 
 # Sync versions for use in background threads
