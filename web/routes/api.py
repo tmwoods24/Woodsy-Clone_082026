@@ -304,11 +304,9 @@ async def chat(job_id: str, request: Request):
     if not user_message:
         raise HTTPException(status_code=400, detail="Empty message")
 
-    # Model selection (default to haiku for cost efficiency)
-    from web.chat import MODEL_MAP, stream_chat_response
+    from web.chat import stream_chat_response
 
-    model_key = body.get("model", "haiku")
-    model_id = MODEL_MAP.get(model_key, MODEL_MAP["haiku"])
+    model_id = body.get("model", "claude-sonnet-4-5")
 
     # Save user message to DB
     await save_chat_message(job_id, "user", user_message)

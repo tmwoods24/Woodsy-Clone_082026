@@ -48,13 +48,6 @@ rephrase as a factual question instead.
 
 Do NOT fabricate information. Do NOT reference knowledge outside the provided documents."""
 
-# Model ID lookup
-MODEL_MAP = {
-    "haiku": "claude-haiku-4-5-20251001",
-    "sonnet": "claude-sonnet-4-5-20250929",
-    "opus": "claude-opus-4-6",
-}
-
 
 # ---------------------------------------------------------------------------
 # RAG retrieval for chat
