@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS datarooms (
     status TEXT DEFAULT 'indexing',
     file_count INTEGER DEFAULT 0,
     chunk_count INTEGER DEFAULT 0,
+    files TEXT DEFAULT '[]',
     error TEXT,
     created_at TEXT DEFAULT (datetime('now'))
 )
@@ -47,6 +48,11 @@ async def init_dataroom_tables():
         await db.execute(
             "UPDATE datarooms SET status='failed', error='Server restarted' WHERE status='indexing'"
         )
+        # Migration for existing databases
+        try:
+            await db.execute("ALTER TABLE datarooms ADD COLUMN files TEXT DEFAULT '[]'")
+        except Exception:
+            pass  # Column already exists
         await db.commit()
 
 
@@ -58,14 +64,20 @@ async def create_dataroom(
     dataroom_id: str,
     company_name: str,
     file_count: int,
+    files: list[str] = None,
     user_email: str = None,
 ):
     async with aiosqlite.connect(str(DB_PATH)) as db:
         await db.execute(
-            "INSERT INTO datarooms (id, company_name, user_email, file_count) VALUES (?, ?, ?, ?)",
-            (dataroom_id, company_name, user_email, file_count),
+            "INSERT INTO datarooms (id, company_name, user_email, file_count, files) VALUES (?, ?, ?, ?, ?)",
+            (dataroom_id, company_name, user_email, file_count, json.dumps(files or [])),
         )
         await db.commit()
+
+
+def _deserialize_dataroom(row: dict) -> dict:
+    row["files"] = json.loads(row["files"]) if row.get("files") else []
+    return row
 
 
 async def get_dataroom(dataroom_id: str) -> dict | None:
@@ -75,7 +87,7 @@ async def get_dataroom(dataroom_id: str) -> dict | None:
             "SELECT * FROM datarooms WHERE id = ?", (dataroom_id,)
         ) as cursor:
             row = await cursor.fetchone()
-            return dict(row) if row else None
+            return _deserialize_dataroom(dict(row)) if row else None
 
 
 async def list_datarooms(user_email: str = None, limit: int = 50) -> list[dict]:
@@ -89,7 +101,7 @@ async def list_datarooms(user_email: str = None, limit: int = 50) -> list[dict]:
             params = (limit,)
         async with db.execute(query, params) as cursor:
             rows = await cursor.fetchall()
-            return [dict(row) for row in rows]
+            return [_deserialize_dataroom(dict(row)) for row in rows]
 
 
 async def delete_dataroom(dataroom_id: str):

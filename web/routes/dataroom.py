@@ -86,7 +86,8 @@ async def create_dataroom_session(request: Request):
         raise
 
     # Persist the session record, then kick off background indexing
-    await create_dataroom(dataroom_id, company_name, len(files), user_email=user_email)
+    filenames = [f.filename for f in files]
+    await create_dataroom(dataroom_id, company_name, len(files), files=filenames, user_email=user_email)
     start_indexing(dataroom_id, str(upload_dir), company_name)
 
     return JSONResponse({"dataroom_id": dataroom_id, "status": "indexing"}, status_code=202)
