@@ -74,8 +74,7 @@ def _load_manager(dataroom_id: str) -> RAGManager:
     config = RAGConfig(
         chroma_db_dir=CHROMA_DB_DIR,
         collection_name=f"dataroom_{dataroom_id}",
-        # No cutoff — let RRF rank everything; we filter by top_k at the end
-        similarity_threshold=0.0,
+        similarity_threshold=0.3,
     )
     manager = RAGManager(config)
     manager.load_existing_index()
@@ -240,7 +239,7 @@ async def stream_chat_response(
             return
 
         # Determine retrieval breadth
-        top_k = 50 if _EXHAUSTIVE_RE.search(user_message) else 20
+        top_k = 50 if _EXHAUSTIVE_RE.search(user_message) else 8
 
         # Retrieve relevant chunks via hybrid search
         chunks = hybrid_retrieve(dataroom_id, user_message, top_k=top_k)
