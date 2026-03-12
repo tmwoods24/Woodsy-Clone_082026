@@ -244,6 +244,9 @@ async def stream_chat_response(
             for text in stream.text_stream:
                 full_response += text
                 yield f"event: token\ndata: {json.dumps({'text': text})}\n\n"
+            final_message = stream.get_final_message()
+            usage = final_message.usage
+            print(f"[chat] tokens — input: {usage.input_tokens:,} | output: {usage.output_tokens:,} | total: {usage.input_tokens + usage.output_tokens:,}")
 
         # 6. Send top sources used
         top_sources = chunks[:5]

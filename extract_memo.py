@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import List, Optional, Dict, Union, get_origin, get_args
 from datetime import date
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -39,6 +40,38 @@ from specialist_prompts import SPECIALIST_PROMPTS
 from enrichment.manager import EnrichmentManager
 from enrichment.config import EnrichmentConfig, DEFAULT_ENRICHMENT_CONFIG
 from enrichment.schemas import EnrichmentResults
+
+
+# =============================================================================
+# TOKEN USAGE TRACKING
+# =============================================================================
+
+class TokenUsage:
+    """Thread-safe accumulator for LLM input/output token counts."""
+
+    def __init__(self):
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self._lock = threading.Lock()
+
+    def add(self, input_tokens: int, output_tokens: int):
+        with self._lock:
+            self.input_tokens += input_tokens
+            self.output_tokens += output_tokens
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens
+
+    def summary(self) -> str:
+        return (
+            f"Tokens — input: {self.input_tokens:,} | "
+            f"output: {self.output_tokens:,} | "
+            f"total: {self.total_tokens:,}"
+        )
+
+    def __repr__(self) -> str:
+        return f"TokenUsage(input={self.input_tokens}, output={self.output_tokens})"
 
 
 # =============================================================================
@@ -338,6 +371,102 @@ def retrieve_with_query_expansion(
         return nodes_to_chunks(results)
 
 
+DEFAULT_CATEGORY_ALLOCATION: Dict[SourceCategory, Optional[int]] = {
+    SourceCategory.DILIGENCE_RESEARCH: None,   # All — highest priority, small corpus
+    SourceCategory.THIRD_PARTY: 10,
+    SourceCategory.CUSTOMER_REFERENCE: 8,
+    SourceCategory.COMPANY_PROVIDED: 12,       # Data room docs get their own pool
+    SourceCategory.WEB_RESEARCH: 5,
+}
+
+
+def retrieve_with_category_diversity(
+    rag_manager,
+    all_chunks: List[DocumentChunk],
+    section_name: str,
+    category_allocation: Optional[Dict[SourceCategory, Optional[int]]] = None,
+    use_expansion: bool = True,
+    verbose: bool = False,
+) -> List[DocumentChunk]:
+    """
+    Retrieve chunks with per-category semantic search to prevent diligence docs
+    from dominating all retrieval slots.
+
+    Each source category gets its own retrieval pool so company_provided docs
+    (term sheets, financials) compete only against other company_provided docs,
+    not against comprehensive diligence summaries.
+
+    Args:
+        rag_manager: RAG manager instance
+        all_chunks: All ingested chunks for this company
+        section_name: Name of the memo section
+        category_allocation: Per-category chunk caps (None = include all)
+        use_expansion: Use multiple queries per category
+        verbose: Print retrieval details
+
+    Returns:
+        Merged, deduplicated chunks sorted by source priority
+    """
+    if category_allocation is None:
+        category_allocation = DEFAULT_CATEGORY_ALLOCATION
+
+    # Detect which categories are actually present
+    present_categories = {chunk.source_category for chunk in all_chunks}
+
+    merged: List[DocumentChunk] = []
+    seen_ids: set = set()
+
+    def _add_chunk(chunk: DocumentChunk):
+        chunk_id = chunk.chunk_id or f"{chunk.source_file}_{chunk.page_or_slide}_{hash(chunk.content[:100])}"
+        if chunk_id not in seen_ids:
+            seen_ids.add(chunk_id)
+            merged.append(chunk)
+
+    for category, alloc in category_allocation.items():
+        if category not in present_categories:
+            continue
+
+        if alloc is None:
+            # Include all chunks from this category directly (no semantic filtering)
+            if verbose:
+                cat_chunks = [c for c in all_chunks if c.source_category == category]
+                print(f"  [CAT] {category.value}: including all {len(cat_chunks)} chunks directly")
+            for chunk in all_chunks:
+                if chunk.source_category == category:
+                    _add_chunk(chunk)
+        else:
+            # Semantic retrieval filtered to this category
+            num_queries = len(SECTION_QUERY_EXPANSIONS.get(section_name, [SECTION_QUERIES.get(section_name, "")]))
+            top_k_per_query = max(alloc // max(num_queries, 1), 3)
+
+            if verbose:
+                print(f"  [CAT] {category.value}: semantic retrieval (alloc={alloc}, top_k_per_query={top_k_per_query})")
+
+            category_chunks = retrieve_with_query_expansion(
+                rag_manager=rag_manager,
+                section_name=section_name,
+                top_k_per_query=top_k_per_query,
+                use_expansion=use_expansion,
+                filters={"source_category": category.value},
+                verbose=False,
+            )
+
+            # Enforce per-category cap after deduplication
+            added = 0
+            for chunk in category_chunks:
+                if added >= alloc:
+                    break
+                _add_chunk(chunk)
+                added += 1
+
+            if verbose:
+                print(f"  [CAT] {category.value}: added {added} chunks")
+
+    # Return sorted by source priority (highest trust first)
+    merged.sort(key=lambda c: c.priority)
+    return merged
+
+
 def build_extraction_prompt(
     section_name: str,
     schema_description: str,
@@ -361,7 +490,7 @@ def build_extraction_prompt(
             f"{priority_label} {source_info}\n{chunk.content[:3000]}"
         )
 
-    chunks_text = "\n\n---\n\n".join(formatted_chunks[:30])  # Limit to 30 most relevant
+    chunks_text = "\n\n---\n\n".join(formatted_chunks[:50])  # Limit to 50 most relevant
 
     return f"""Extract the {section_name} section for {company_name}.
 
@@ -437,7 +566,8 @@ def extract_section(
     company_name: str,
     model: str = "gpt-4o",
     system_prompt: str = None,
-    max_retries: int = 3
+    max_retries: int = 3,
+    token_counter: Optional["TokenUsage"] = None,
 ) -> dict:
     """Extract a single section using the LLM with retry logic for rate limits.
 
@@ -469,6 +599,8 @@ def extract_section(
                     system=system_prompt,
                     messages=[{"role": "user", "content": prompt}],
                 )
+                if token_counter:
+                    token_counter.add(response.usage.input_tokens, response.usage.output_tokens)
                 return _extract_json_from_text(response.content[0].text)
             else:
                 response = client.chat.completions.create(
@@ -480,6 +612,8 @@ def extract_section(
                     response_format={"type": "json_object"},
                     temperature=0.1
                 )
+                if token_counter:
+                    token_counter.add(response.usage.prompt_tokens, response.usage.completion_tokens)
                 return json.loads(response.choices[0].message.content)
         except Exception as e:
             if "rate_limit" in str(e).lower() or "429" in str(e) or "overloaded" in str(e).lower():
@@ -502,7 +636,8 @@ def synthesize_memo(
     model: str = "gpt-4o",
     verbose: bool = True,
     max_retries: int = 3,
-    enrichment_results: Optional[EnrichmentResults] = None
+    enrichment_results: Optional[EnrichmentResults] = None,
+    token_counter: Optional[TokenUsage] = None,
 ) -> SynthesisOutput:
     """
     Phase 2 synthesis: cross-reference all 10 specialist sections and produce
@@ -586,6 +721,8 @@ Return ONLY valid JSON matching the SynthesisOutput schema."""
                     system=SYNTHESIS_AGENT_PROMPT,
                     messages=[{"role": "user", "content": prompt}],
                 )
+                if token_counter:
+                    token_counter.add(response.usage.input_tokens, response.usage.output_tokens)
                 raw = _extract_json_from_text(response.content[0].text)
             else:
                 response = client.chat.completions.create(
@@ -597,6 +734,8 @@ Return ONLY valid JSON matching the SynthesisOutput schema."""
                     response_format={"type": "json_object"},
                     temperature=0.1
                 )
+                if token_counter:
+                    token_counter.add(response.usage.prompt_tokens, response.usage.completion_tokens)
                 raw = json.loads(response.choices[0].message.content)
 
             return SynthesisOutput(**raw)
@@ -733,6 +872,7 @@ def generate_short_form_memo(
     model: str = "gpt-4o",
     verbose: bool = True,
     max_retries: int = 3,
+    token_counter: Optional[TokenUsage] = None,
 ) -> ShortFormMemo:
     """
     Generate a condensed 5-page short form memo from the full investment memo.
@@ -801,6 +941,8 @@ Return ONLY valid JSON matching the ShortFormMemo schema."""
                     system=SHORT_FORM_PROMPT,
                     messages=[{"role": "user", "content": prompt}],
                 )
+                if token_counter:
+                    token_counter.add(response.usage.input_tokens, response.usage.output_tokens)
                 raw = _extract_json_from_text(response.content[0].text)
             else:
                 response = client.chat.completions.create(
@@ -812,6 +954,8 @@ Return ONLY valid JSON matching the ShortFormMemo schema."""
                     response_format={"type": "json_object"},
                     temperature=0.1
                 )
+                if token_counter:
+                    token_counter.add(response.usage.prompt_tokens, response.usage.completion_tokens)
                 raw = json.loads(response.choices[0].message.content)
 
             result = ShortFormMemo(**raw)
@@ -869,6 +1013,8 @@ def extract_full_memo(
         client = anthropic.Anthropic()
     else:
         client = OpenAI()
+
+    token_counter = TokenUsage()
 
     # Ingest documents
     if verbose:
@@ -941,37 +1087,15 @@ def extract_full_memo(
         if verbose:
             print(f"\n  [{section_index+1}/10] Extracting {section_name}...")
 
-        # Get relevant chunks using semantic retrieval or all chunks
+        # Get relevant chunks using per-category semantic retrieval or all chunks
         if use_rag and rag_manager:
-            if use_query_expansion:
-                section_top_k = rag_manager.config.get_top_k_for_section(section_name)
-                num_queries = len(SECTION_QUERY_EXPANSIONS.get(section_name, [SECTION_QUERIES[section_name]]))
-                top_k_per_query = max(section_top_k // num_queries, 5)
-
-                relevant_chunks = retrieve_with_query_expansion(
-                    rag_manager=rag_manager,
-                    section_name=section_name,
-                    top_k_per_query=top_k_per_query,
-                    use_expansion=True,
-                    verbose=False  # Suppress per-chunk logs in parallel mode
-                )
-            else:
-                query = SECTION_QUERIES.get(section_name, "").strip()
-                section_top_k = rag_manager.config.get_top_k_for_section(section_name)
-                results = rag_manager.retrieve(query, top_k=section_top_k)
-                relevant_chunks = nodes_to_chunks(results)
-
-            # Always include ALL diligence research chunks — they are short,
-            # highest-priority, and too important to risk filtering via semantic search
-            retrieved_ids = {c.chunk_id for c in relevant_chunks if c.chunk_id}
-            diligence_added = 0
-            for chunk in chunks:
-                if (chunk.source_category == SourceCategory.DILIGENCE_RESEARCH
-                        and (chunk.chunk_id not in retrieved_ids)):
-                    relevant_chunks.append(chunk)
-                    diligence_added += 1
-            if verbose and diligence_added > 0:
-                print(f"  [{section_index+1}/10] {section_name}: +{diligence_added} diligence chunks guaranteed")
+            relevant_chunks = retrieve_with_category_diversity(
+                rag_manager=rag_manager,
+                all_chunks=chunks,
+                section_name=section_name,
+                use_expansion=use_query_expansion,
+                verbose=verbose,
+            )
 
             if verbose:
                 by_cat = {}
@@ -1000,6 +1124,7 @@ def extract_full_memo(
             company_name=company_name,
             model=model,
             system_prompt=specialist_prompt,
+            token_counter=token_counter,
         )
 
         if verbose:
@@ -1173,6 +1298,7 @@ def extract_full_memo(
                 model=model,
                 verbose=verbose,
                 enrichment_results=enrichment_results,
+                token_counter=token_counter,
             )
             memo = apply_synthesis(memo, synthesis, verbose=verbose)
         except Exception as e:
@@ -1189,6 +1315,7 @@ def extract_full_memo(
     if verbose:
         print(f"\n{'='*60}")
         print(f"Memo extraction complete!")
+        print(f"  {token_counter.summary()}")
         print(f"{'='*60}")
 
     return memo
