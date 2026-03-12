@@ -6,7 +6,9 @@ from fastapi.staticfiles import StaticFiles
 import logging
 from web.config import STATIC_DIR, EXTRA_CORS_ORIGINS, OUTPUT_DIR, DB_PATH, PERSISTENT_DIR
 from web.database import init_db
+from web.dataroom_db import init_dataroom_tables
 from web.routes import api, pages
+from web.routes import dataroom as dataroom_routes
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -18,6 +20,7 @@ async def lifespan(app: FastAPI):
     logger.info(f"DB exists = {DB_PATH.exists()}")
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     await init_db()
+    await init_dataroom_tables()
     yield
 
 
@@ -44,3 +47,5 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.include_router(pages.router)
 # JSON API
 app.include_router(api.router, prefix="/api")
+# Deal Room Q&A
+app.include_router(dataroom_routes.router, prefix="/api")
