@@ -38,4 +38,4 @@ EMAIL_FROM = os.getenv("EMAIL_FROM", "VC Diligence Agent <onboarding@resend.dev>
 # Jobs
 MAX_CONCURRENT_JOBS = 2
 ALLOWED_EXTENSIONS = {".pdf", ".pptx", ".ppt", ".docx", ".doc", ".xlsx", ".xls", ".txt", ".md"}
-MAX_UPLOAD_SIZE_MB = 100
+MAX_UPLOAD_SIZE_MB = 250
