@@ -1,4 +1,5 @@
 import hashlib
+import math
 import secrets
 from typing import Tuple
 from fastapi import Request, HTTPException
@@ -6,6 +7,32 @@ from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from web.config import APP_SECRET_KEY, SESSION_MAX_AGE
 
 serializer = URLSafeTimedSerializer(APP_SECRET_KEY)
+
+
+# ---------------------------------------------------------------------------
+# Credit pricing
+# ---------------------------------------------------------------------------
+
+_MODEL_PRICING: dict[str, dict[str, float]] = {
+    "claude-haiku-4-5-20251001":  {"input": 0.80,  "output": 4.00},
+    "claude-sonnet-4-5-20250929": {"input": 3.00,  "output": 15.00},
+    "claude-sonnet-4-5":          {"input": 3.00,  "output": 15.00},
+    "claude-opus-4-6":            {"input": 15.00, "output": 75.00},
+    "gpt-4o":                     {"input": 2.50,  "output": 10.00},
+    "gpt-4o-mini":                {"input": 0.15,  "output": 0.60},
+}
+_DEFAULT_PRICING = {"input": 3.00, "output": 15.00}  # fallback: Sonnet pricing
+_CREDITS_PER_USD = 50  # 1 credit = $0.02
+
+
+def calculate_credits(model: str, input_tokens: int, output_tokens: int) -> int:
+    """Return the number of credits to deduct for an API call (minimum 1)."""
+    p = _MODEL_PRICING.get(model, _DEFAULT_PRICING)
+    api_cost = (
+        (input_tokens  / 1_000_000) * p["input"] +
+        (output_tokens / 1_000_000) * p["output"]
+    )
+    return max(1, math.ceil(api_cost * _CREDITS_PER_USD))
 
 
 def hash_password(password: str) -> str:
@@ -129,10 +156,9 @@ async def check_entitlement(
             return True, None
 
         if action == "chat_query":
-            if usage["chat_credits_used"] >= credit_limit:
+            if credit_limit - usage["chat_credits_used"] <= 0:
                 return False, "demo_exhausted"
-            await increment_usage_field(usage["id"], "chat_credits_used")
-            return True, None
+            return True, None  # actual deduction happens after API call
 
         return True, None
 
@@ -171,7 +197,6 @@ async def check_entitlement(
         top_up = usage.get("top_up_credits") or 0
         if credit_limit + rollover + top_up - credits_used <= 0:
             return False, "credit_limit_reached"
-        await increment_credit_usage(user_email, 1)
-        return True, None
+        return True, None  # actual deduction happens after API call
 
     return True, None

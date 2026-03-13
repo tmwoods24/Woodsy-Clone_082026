@@ -12,7 +12,7 @@ import chromadb
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from web.auth import is_authenticated, get_current_user_email
+from web.auth import is_authenticated, get_current_user_email, check_entitlement
 from web.config import ALLOWED_EXTENSIONS, CHROMA_DB_DIR, MAX_UPLOAD_SIZE_MB
 from web.dataroom_db import (
     create_dataroom,
@@ -180,10 +180,16 @@ async def api_dataroom_chat(request: Request, dataroom_id: str):
         raise HTTPException(status_code=400, detail="message is required")
     model_id = body.get("model", "claude-sonnet-4-5")
 
+    user_email = get_current_user_email(request)
+    if user_email:
+        _ok, _reason = await check_entitlement(user_email, "chat_query")
+        if not _ok:
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"error": "insufficient_credits", "credits_remaining": 0}, status_code=402)
+
     # Persist the user turn before streaming so it appears in history immediately
     await save_dataroom_message(dataroom_id, "user", user_message)
 
-    user_email = get_current_user_email(request)
     return StreamingResponse(
         stream_chat_response(dataroom_id, user_message, model_id=model_id, user_email=user_email),
         media_type="text/event-stream",

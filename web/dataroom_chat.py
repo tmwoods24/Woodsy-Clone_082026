@@ -20,7 +20,8 @@ from rag_setup import RAGManager
 from rag_config import RAGConfig
 from web.config import CHROMA_DB_DIR
 from web.dataroom_db import get_dataroom_history, save_dataroom_message
-from web.database import log_token_usage
+from web.auth import calculate_credits
+from web.database import log_token_usage, deduct_credits
 from web.guardrails import check_guardrail
 
 
@@ -283,6 +284,8 @@ async def stream_chat_response(
                 input_tokens=usage.input_tokens,
                 output_tokens=usage.output_tokens,
             )
+            credits = calculate_credits(model_id, usage.input_tokens, usage.output_tokens)
+            await deduct_credits(user_email, credits)
 
         # Send full snippets so the frontend can render expandable source cards.
         # We cap at the top 8 to keep the payload reasonable.

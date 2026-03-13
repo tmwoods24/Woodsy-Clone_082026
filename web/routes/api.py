@@ -345,7 +345,7 @@ async def chat(job_id: str, request: Request):
             raise HTTPException(status_code=403, detail=_reason)
         _ok, _reason = await check_entitlement(user_email, "chat_query")
         if not _ok:
-            raise HTTPException(status_code=403, detail=_reason)
+            return JSONResponse({"error": "insufficient_credits", "credits_remaining": 0}, status_code=402)
 
     # Save user message to DB
     await save_chat_message(job_id, "user", user_message)
@@ -650,13 +650,19 @@ async def comparison_chat(comparison_id: str, request: Request):
     if not user_message:
         raise HTTPException(status_code=400, detail="Empty message")
 
+    user_email = get_current_user_email(request)
+    if user_email:
+        _ok, _reason = await check_entitlement(user_email, "chat_query")
+        if not _ok:
+            return JSONResponse({"error": "insufficient_credits", "credits_remaining": 0}, status_code=402)
+
     # Save user message
     await save_comparison_message(comparison_id, "user", user_message)
 
     from web.comparison import stream_comparison_response
 
     return StreamingResponse(
-        stream_comparison_response(comparison_id, user_message),
+        stream_comparison_response(comparison_id, user_message, user_email=user_email),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -690,7 +696,7 @@ async def download_comparison_report(comparison_id: str, request: Request):
     if not comparison:
         raise HTTPException(status_code=404, detail="Comparison not found")
 
-    # Check for cached report
+    # Check for cached report (no API call, no entitlement needed)
     report_path = comparison.get("report_path")
     if report_path and Path(report_path).exists():
         return FileResponse(
@@ -698,6 +704,13 @@ async def download_comparison_report(comparison_id: str, request: Request):
             filename="comparison_report.docx",
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
+
+    # Not cached — entitlement check before generating
+    user_email = get_current_user_email(request)
+    if user_email:
+        _ok, _reason = await check_entitlement(user_email, "chat_query")
+        if not _ok:
+            return JSONResponse({"error": "insufficient_credits", "credits_remaining": 0}, status_code=402)
 
     # Generate the report
     from web.comparison import generate_comparison_report
@@ -707,6 +720,7 @@ async def download_comparison_report(comparison_id: str, request: Request):
             comparison_id=comparison_id,
             job_ids=comparison["job_ids"],
             name=comparison.get("name"),
+            user_email=user_email,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Report generation failed: {e}")

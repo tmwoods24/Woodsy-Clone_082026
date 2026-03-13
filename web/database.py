@@ -575,6 +575,67 @@ async def increment_usage_field(usage_id: str, field: str):
         await db.commit()
 
 
+async def deduct_credits(user_email: str, credits: int):
+    """Deduct credits from a user's balance after an API call (demo or paid)."""
+    if credits <= 0 or not user_email:
+        return
+    user = await get_user(user_email)
+    if not user:
+        return
+    if user.get("access_tier") == "demo":
+        usage = await get_demo_usage(user_email)
+        if usage:
+            async with aiosqlite.connect(str(DB_PATH)) as db:
+                await db.execute(
+                    "UPDATE usage SET chat_credits_used = chat_credits_used + ? WHERE id = ?",
+                    (credits, usage["id"]),
+                )
+                await db.commit()
+    else:
+        await increment_credit_usage(user_email, credits)
+
+
+def deduct_credits_sync(user_email: str, credits: int):
+    """Sync version of deduct_credits for use in background threads."""
+    if credits <= 0 or not user_email:
+        return
+    conn = sqlite3.connect(str(DB_PATH))
+    try:
+        row = conn.execute(
+            "SELECT access_tier FROM users WHERE email = ?", (user_email,)
+        ).fetchone()
+        if not row:
+            return
+        if row[0] == "demo":
+            usage = conn.execute(
+                "SELECT id FROM usage WHERE user_email = ? AND period_start = 'demo'",
+                (user_email,),
+            ).fetchone()
+            if usage:
+                conn.execute(
+                    "UPDATE usage SET chat_credits_used = chat_credits_used + ? WHERE id = ?",
+                    (credits, usage[0]),
+                )
+        else:
+            usage = conn.execute(
+                """SELECT u.id FROM usage u
+                   JOIN subscriptions s
+                     ON u.user_email = s.user_email
+                    AND u.period_start = s.current_period_start
+                   WHERE u.user_email = ? AND s.status = 'active'
+                   ORDER BY s.created_at DESC LIMIT 1""",
+                (user_email,),
+            ).fetchone()
+            if usage:
+                conn.execute(
+                    "UPDATE usage SET chat_credits_used = chat_credits_used + ? WHERE id = ?",
+                    (credits, usage[0]),
+                )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 # --- Plans, Subscriptions, Usage ---
 
 async def get_plan_by_id(plan_id: str) -> dict | None:

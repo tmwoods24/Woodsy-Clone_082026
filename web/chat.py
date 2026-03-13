@@ -14,7 +14,8 @@ import anthropic
 from rag_setup import RAGManager
 from rag_config import RAGConfig
 from web.config import CHROMA_DB_DIR, OUTPUT_DIR
-from web.database import get_chat_history, save_chat_message, log_token_usage
+from web.auth import calculate_credits
+from web.database import get_chat_history, save_chat_message, log_token_usage, deduct_credits
 from web.guardrails import check_guardrail
 
 
@@ -249,6 +250,8 @@ async def stream_chat_response(
                 input_tokens=usage.input_tokens,
                 output_tokens=usage.output_tokens,
             )
+            credits = calculate_credits(model_id, usage.input_tokens, usage.output_tokens)
+            await deduct_credits(user_email, credits)
 
         # 6. Send top sources used
         top_sources = chunks[:5]

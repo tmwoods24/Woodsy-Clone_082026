@@ -22,7 +22,10 @@ from web.database import (
     update_comparison_report_path,
     log_token_usage,
     log_token_usage_sync,
+    deduct_credits,
+    deduct_credits_sync,
 )
+from web.auth import calculate_credits
 from web.guardrails import check_guardrail
 
 # ---------------------------------------------------------------------------
@@ -333,6 +336,7 @@ def build_comparison_messages(
 async def stream_comparison_response(
     comparison_id: str,
     user_message: str,
+    user_email: str = None,
 ) -> AsyncGenerator[str, None]:
     """Generator that yields SSE events for a comparison chat response."""
     try:
@@ -386,11 +390,13 @@ async def stream_comparison_response(
             await log_token_usage(
                 context_type="comparison_chat",
                 context_id=comparison_id,
-                user_email=comparison.get("user_email"),
+                user_email=user_email,
                 model=CHAT_MODEL,
                 input_tokens=usage.input_tokens,
                 output_tokens=usage.output_tokens,
             )
+            credits = calculate_credits(CHAT_MODEL, usage.input_tokens, usage.output_tokens)
+            await deduct_credits(user_email, credits)
 
         # 6. Save assistant message
         await save_comparison_message(comparison_id, "assistant", full_response)
@@ -406,7 +412,7 @@ async def stream_comparison_response(
 # DOCX Report Generation
 # ---------------------------------------------------------------------------
 
-def generate_comparison_report(comparison_id: str, job_ids: list[str], name: str = None) -> str:
+def generate_comparison_report(comparison_id: str, job_ids: list[str], name: str = None, user_email: str = None) -> str:
     """
     Generate a comparison DOCX report with mechanical tables + LLM observations.
 
@@ -741,6 +747,8 @@ def generate_comparison_report(comparison_id: str, job_ids: list[str], name: str
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
         )
+        credits = calculate_credits(REPORT_MODEL, response.usage.input_tokens, response.usage.output_tokens)
+        deduct_credits_sync(user_email, credits)
     except Exception as e:
         observations_text = f"[Observations could not be generated: {e}]"
 
