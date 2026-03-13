@@ -139,6 +139,18 @@ CREATE TABLE IF NOT EXISTS usage (
 )
 """
 
+CREATE_TOPUP_LOG_TABLE = """
+CREATE TABLE IF NOT EXISTS topup_log (
+    id TEXT PRIMARY KEY,
+    user_email TEXT NOT NULL,
+    credits INTEGER NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    stripe_session_id TEXT,
+    expiry_date TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+)
+"""
+
 SEED_PLANS = [
     ("plan_pony",     "Pony",     1400,  1,  100, None, "[]", 0),
     ("plan_centaur",  "Centaur",  2900,  5,  200, None, "[]", 0),
@@ -165,12 +177,14 @@ async def init_db():
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             SEED_PLANS,
         )
+        await db.execute(CREATE_TOPUP_LOG_TABLE)
         # Migrations for existing DBs
         for col, table in [
             ("last_login TEXT", "users"),
             ("access_tier TEXT DEFAULT 'full'", "users"),
             ("memo_limit INTEGER", "usage"),
             ("credit_limit INTEGER", "usage"),
+            ("top_up_expiry TEXT", "usage"),
         ]:
             try:
                 await db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
@@ -828,6 +842,48 @@ async def increment_credit_usage(user_email: str, amount: int) -> int:
     return usage["chat_credits_used"] + amount
 
 
+async def apply_topup_credits(user_email: str, credits: int, expiry_date: str):
+    """Add top-up credits to the user's current usage row, extending expiry if later."""
+    usage = await get_user_usage(user_email)
+    if not usage:
+        return
+    existing_expiry = usage.get("top_up_expiry") or ""
+    new_expiry = expiry_date if expiry_date > existing_expiry else existing_expiry
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            """UPDATE usage
+               SET top_up_credits = top_up_credits + ?,
+                   top_up_expiry = ?
+               WHERE id = ?""",
+            (credits, new_expiry, usage["id"]),
+        )
+        await db.commit()
+
+
+async def log_topup_transaction(
+    user_email: str,
+    credits: int,
+    amount_cents: int,
+    expiry_date: str,
+    stripe_session_id: str = None,
+):
+    """Record a top-up purchase for audit purposes."""
+    entry_id = uuid.uuid4().hex[:16]
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            """INSERT INTO topup_log
+               (id, user_email, credits, amount_cents, stripe_session_id, expiry_date)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (entry_id, user_email, credits, amount_cents, stripe_session_id, expiry_date),
+        )
+        await db.commit()
+    print(
+        f"[topup] user={user_email} credits=+{credits} "
+        f"amount=${amount_cents/100:.2f} expires={expiry_date} "
+        f"session={stripe_session_id}"
+    )
+
+
 async def get_account_summary(user_email: str) -> dict:
     """
     Return all data needed for the account page in a single DB call.
@@ -899,7 +955,11 @@ async def get_account_summary(user_email: str) -> dict:
         memo_runs_used = usage_row.get("memo_runs_used", 0)
         chat_credits_used = usage_row.get("chat_credits_used", 0)
         rollover_credits = usage_row.get("rollover_credits", 0)
-        top_up_credits = usage_row.get("top_up_credits", 0)
+        top_up_expiry = usage_row.get("top_up_expiry") or None
+        # Treat top-up credits as 0 if expiry has passed
+        from datetime import date as _date
+        top_up_expired = bool(top_up_expiry and _date.today().isoformat() > top_up_expiry)
+        top_up_credits = 0 if top_up_expired else (usage_row.get("top_up_credits") or 0)
 
         if is_owner:
             memo_runs_limit = None
@@ -1066,6 +1126,8 @@ async def get_account_summary(user_email: str) -> dict:
             "chat_credits_limit": chat_credits_limit,
             "rollover_credits": rollover_credits,
             "topup_credits": top_up_credits,
+            "topup_expiry": top_up_expiry,
+            "topup_expired": top_up_expired,
             "breakdown": breakdown,
         },
         "conversation_history": conversation_history,

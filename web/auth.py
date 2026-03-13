@@ -192,7 +192,10 @@ async def check_entitlement(
         credit_limit = plan["credit_limit"]
         credits_used = usage["chat_credits_used"]
         rollover = usage.get("rollover_credits") or 0
-        top_up = usage.get("top_up_credits") or 0
+        top_up_expiry = usage.get("top_up_expiry") or None
+        from datetime import date as _date
+        top_up_expired = bool(top_up_expiry and _date.today().isoformat() > top_up_expiry)
+        top_up = 0 if top_up_expired else (usage.get("top_up_credits") or 0)
         if credit_limit + rollover + top_up - credits_used <= 0:
             return False, "credit_limit_reached", None
         return True, None, None  # actual deduction happens after API call

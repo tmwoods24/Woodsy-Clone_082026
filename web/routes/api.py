@@ -15,6 +15,8 @@ from web.config import (
     ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR, MAX_UPLOAD_SIZE_MB,
     STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
     STRIPE_PRICE_PONY, STRIPE_PRICE_CENTAUR, STRIPE_PRICE_UNICORN,
+    STRIPE_PRICE_TOPUP_50, STRIPE_PRICE_TOPUP_100, STRIPE_PRICE_TOPUP_150,
+    STRIPE_PRICE_TOPUP_200, STRIPE_PRICE_TOPUP_300, STRIPE_PRICE_TOPUP_400,
     FRONTEND_URL,
 )
 from web.config import CHROMA_DB_DIR
@@ -29,7 +31,7 @@ from web.database import (
     create_or_update_subscription, update_subscription_period,
     cancel_subscription_by_stripe_id, reset_period_usage,
     get_subscription_by_stripe_id,
-    create_demo_usage,
+    create_demo_usage, apply_topup_credits, log_topup_transaction,
 )
 
 stripe.api_key = STRIPE_SECRET_KEY
@@ -38,6 +40,16 @@ _PRICE_MAP = {
     "plan_pony": STRIPE_PRICE_PONY,
     "plan_centaur": STRIPE_PRICE_CENTAUR,
     "plan_unicorn": STRIPE_PRICE_UNICORN,
+}
+
+# Top-up tiers: credits → (amount_cents, stripe_price_id)
+_TOPUP_TIERS: dict[int, tuple[int, str]] = {
+    50:  (500,  STRIPE_PRICE_TOPUP_50),
+    100: (1000, STRIPE_PRICE_TOPUP_100),
+    150: (1500, STRIPE_PRICE_TOPUP_150),
+    200: (1800, STRIPE_PRICE_TOPUP_200),
+    300: (2550, STRIPE_PRICE_TOPUP_300),
+    400: (3200, STRIPE_PRICE_TOPUP_400),
 }
 from web.jobs import start_job
 
@@ -825,6 +837,43 @@ async def create_checkout_session(request: Request):
     return JSONResponse({"checkout_url": session.url})
 
 
+@router.post("/topup")
+async def create_topup_session(request: Request):
+    """Create a Stripe Checkout session for a one-time credit top-up."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    body = await request.json()
+    credits = body.get("credits")
+    amount_cents = body.get("amount_cents")
+
+    # Validate against known tiers to prevent price tampering
+    tier = _TOPUP_TIERS.get(credits)
+    if not tier or tier[0] != amount_cents:
+        raise HTTPException(status_code=400, detail="Invalid top-up tier")
+
+    expected_cents, price_id = tier
+    if not price_id:
+        raise HTTPException(status_code=503, detail="Top-up not configured for this tier")
+
+    user_email = get_current_user_email(request)
+
+    try:
+        session = stripe.checkout.Session.create(
+            mode="payment",
+            payment_method_types=["card"],
+            line_items=[{"price": price_id, "quantity": 1}],
+            customer_email=user_email,
+            metadata={"user_id": user_email, "credits": str(credits)},
+            success_url=f"{FRONTEND_URL}/account?topup=success",
+            cancel_url=f"{FRONTEND_URL}/account?topup=cancelled",
+        )
+    except stripe.StripeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    return JSONResponse({"checkout_url": session.url})
+
+
 @router.post("/webhook")
 async def stripe_webhook(request: Request):
     """Handle Stripe webhook events."""
@@ -840,30 +889,48 @@ async def stripe_webhook(request: Request):
     data = event["data"]["object"]
 
     if etype == "checkout.session.completed":
-        # Subscription activated — link plan to user
         user_email = data.get("customer_email") or data.get("customer_details", {}).get("email")
-        plan_id = data.get("client_reference_id")
-        stripe_sub_id = data.get("subscription")
-        stripe_customer_id = data.get("customer")
+        metadata = data.get("metadata") or {}
+        stripe_session_id = data.get("id")
 
-        if user_email and plan_id and stripe_sub_id:
-            # Fetch subscription to get period dates
-            try:
-                sub = stripe.Subscription.retrieve(stripe_sub_id)
-                period_start = sub["current_period_start"]
-                period_end = sub["current_period_end"]
-            except Exception:
-                period_start = period_end = None
-
-            await create_or_update_subscription(
+        if metadata.get("credits") and user_email:
+            # Top-up payment — grant credits with 6-month expiry
+            from datetime import date as _dt, timedelta
+            credits = int(metadata["credits"])
+            amount_cents = data.get("amount_total") or 0
+            expiry_date = (_dt.today() + timedelta(days=183)).isoformat()
+            await apply_topup_credits(user_email, credits, expiry_date)
+            await log_topup_transaction(
                 user_email=user_email,
-                plan_id=plan_id,
-                status="active",
-                period_start=period_start,
-                period_end=period_end,
-                stripe_sub_id=stripe_sub_id,
-                stripe_customer_id=stripe_customer_id,
+                credits=credits,
+                amount_cents=amount_cents,
+                expiry_date=expiry_date,
+                stripe_session_id=stripe_session_id,
             )
+        else:
+            # Subscription activated — link plan to user
+            plan_id = data.get("client_reference_id")
+            stripe_sub_id = data.get("subscription")
+            stripe_customer_id = data.get("customer")
+
+            if user_email and plan_id and stripe_sub_id:
+                # Fetch subscription to get period dates
+                try:
+                    sub = stripe.Subscription.retrieve(stripe_sub_id)
+                    period_start = sub["current_period_start"]
+                    period_end = sub["current_period_end"]
+                except Exception:
+                    period_start = period_end = None
+
+                await create_or_update_subscription(
+                    user_email=user_email,
+                    plan_id=plan_id,
+                    status="active",
+                    period_start=period_start,
+                    period_end=period_end,
+                    stripe_sub_id=stripe_sub_id,
+                    stripe_customer_id=stripe_customer_id,
+                )
 
     elif etype == "invoice.paid":
         # Renewal — advance period, calculate rollover, reset usage
