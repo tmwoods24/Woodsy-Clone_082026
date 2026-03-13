@@ -915,6 +915,38 @@ async def stripe_webhook(request: Request):
     return JSONResponse({"status": "ok"})
 
 
+@router.get("/auth/me")
+async def auth_me(request: Request):
+    """Return current user identity, admin flag, and active plan_id."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    from web.config import ADMIN_EMAIL
+    from web.database import get_user, get_user_plan
+    user_email = get_current_user_email(request)
+    user = await get_user(user_email)
+    is_admin = ADMIN_EMAIL and user_email.lower() == ADMIN_EMAIL.lower()
+    is_owner = user and user.get("access_tier") == "owner"
+
+    plan_id = None
+    if is_owner:
+        plan_id = "owner"
+    else:
+        plan = await get_user_plan(user_email)
+        if plan:
+            plan_id = plan.get("id")
+        elif user and user.get("access_tier") == "demo":
+            plan_id = "demo"
+
+    return JSONResponse({
+        "email": user_email,
+        "name": user.get("name", "") if user else "",
+        "is_admin": bool(is_admin),
+        "is_owner": bool(is_owner),
+        "subscription": plan_id,
+    })
+
+
 @router.get("/subscription")
 async def get_subscription(request: Request):
     """Return the current user's plan, usage, and limits."""
@@ -925,7 +957,11 @@ async def get_subscription(request: Request):
     plan = await get_user_plan(user_email)
     usage = await get_user_usage(user_email)
 
+    # plan_id at top level for frontend compatibility
+    plan_id = plan.get("id") if plan else None
+
     return JSONResponse({
+        "plan_id": plan_id,
         "plan": plan,
         "usage": usage,
     })

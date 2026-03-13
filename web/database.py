@@ -854,6 +854,8 @@ async def get_account_summary(user_email: str) -> dict:
         # Owner accounts: short-circuit — no subscription or usage lookup needed
         if is_owner:
             return {
+                "plan_id": "owner",
+                "status": "owner",
                 "user": {
                     "name": user_row.get("name", ""),
                     "email": user_row.get("email", user_email),
@@ -1058,6 +1060,9 @@ async def get_account_summary(user_email: str) -> dict:
     plan_display = "Demo" if is_demo else _PLAN_DISPLAY.get(plan_id, plan_id)
 
     return {
+        # Top-level fields expected by AccountSummary.tsx
+        "plan_id": plan_id,
+        "status": sub_status,
         "user": {
             "name": user_row.get("name", ""),
             "email": user_row.get("email", user_email),
