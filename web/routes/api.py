@@ -9,7 +9,7 @@ import stripe
 from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 
-from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email
+from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email, check_entitlement
 from web.config import (
     ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE, DEMO_MEMO_LIMIT,
     ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR, MAX_UPLOAD_SIZE_MB,
@@ -151,6 +151,7 @@ async def create_extraction_job(request: Request):
 
     # Check demo tier usage limit
     user_email = get_current_user_email(request)
+    user = None
     if user_email:
         user = await get_user(user_email)
         if user and user.get("access_tier") == "demo":
@@ -174,6 +175,15 @@ async def create_extraction_job(request: Request):
         "gpt-4o-mini": "gpt-4o-mini",
     }
     model = MODEL_ALIASES.get(raw_model, raw_model)
+
+    # Entitlement check for subscribed (non-demo) users
+    if user_email and user and user.get("access_tier") not in ("demo",):
+        _ok, _reason = await check_entitlement(user_email, f"model:{model}")
+        if not _ok:
+            raise HTTPException(status_code=403, detail=_reason)
+        _ok, _reason = await check_entitlement(user_email, "memo_run")
+        if not _ok:
+            raise HTTPException(status_code=403, detail=_reason)
 
     # LinkedIn URLs (optional)
     company_linkedin_url = form.get("company_linkedin_url", "").strip() or None
@@ -326,11 +336,22 @@ async def chat(job_id: str, request: Request):
     from web.chat import stream_chat_response
 
     model_id = body.get("model", "claude-sonnet-4-5")
+    user_email = get_current_user_email(request)
+
+    # Entitlement check for subscribed (non-demo) users
+    if user_email:
+        _chat_user = await get_user(user_email)
+        if _chat_user and _chat_user.get("access_tier") not in ("demo",):
+            _ok, _reason = await check_entitlement(user_email, f"model:{model_id}")
+            if not _ok:
+                raise HTTPException(status_code=403, detail=_reason)
+            _ok, _reason = await check_entitlement(user_email, "chat_query")
+            if not _ok:
+                raise HTTPException(status_code=403, detail=_reason)
 
     # Save user message to DB
     await save_chat_message(job_id, "user", user_message)
 
-    user_email = get_current_user_email(request)
     return StreamingResponse(
         stream_chat_response(job_id, user_message, model_id, user_email=user_email),
         media_type="text/event-stream",
