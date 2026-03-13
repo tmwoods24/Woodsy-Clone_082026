@@ -954,11 +954,20 @@ async def get_subscription(request: Request):
         raise HTTPException(status_code=401, detail="Not authenticated")
 
     user_email = get_current_user_email(request)
+    user = await get_user(user_email)
     plan = await get_user_plan(user_email)
     usage = await get_user_usage(user_email)
 
     # plan_id at top level for frontend compatibility
-    plan_id = plan.get("id") if plan else None
+    # Demo users have no subscription row, so fall back to "demo"
+    if plan:
+        plan_id = plan.get("id")
+    elif user and user.get("access_tier") == "demo":
+        plan_id = "demo"
+    elif user and user.get("access_tier") == "owner":
+        plan_id = "owner"
+    else:
+        plan_id = None
 
     return JSONResponse({
         "plan_id": plan_id,
