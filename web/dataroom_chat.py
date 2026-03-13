@@ -257,35 +257,59 @@ async def stream_chat_response(
             user_message=user_message,
         )
 
-        # Stream from Anthropic
-        client = anthropic.Anthropic()
+        # Stream from LLM provider
         full_response = ""
+        input_tokens = 0
+        output_tokens = 0
 
-        with client.messages.stream(
-            model=model_id,
-            max_tokens=2048,
-            system=DATAROOM_SYSTEM_PROMPT,
-            messages=messages,
-        ) as stream:
-            for text in stream.text_stream:
-                full_response += text
-                yield f"event: token\ndata: {json.dumps({'text': text})}\n\n"
-            final = stream.get_final_message()
-            usage = final.usage
-            print(
-                f"[dataroom chat] tokens — "
-                f"input: {usage.input_tokens:,} | output: {usage.output_tokens:,}"
-            )
-            await log_token_usage(
-                context_type="dataroom_chat",
-                context_id=dataroom_id,
-                user_email=user_email,
+        if model_id.startswith("gpt"):
+            from openai import AsyncOpenAI
+            openai_client = AsyncOpenAI()
+            oai_messages = [{"role": "system", "content": DATAROOM_SYSTEM_PROMPT}] + messages
+            stream = await openai_client.chat.completions.create(
                 model=model_id,
-                input_tokens=usage.input_tokens,
-                output_tokens=usage.output_tokens,
+                max_tokens=2048,
+                messages=oai_messages,
+                stream=True,
+                stream_options={"include_usage": True},
             )
-            credits = calculate_credits(model_id, usage.input_tokens, usage.output_tokens)
-            await deduct_credits(user_email, credits)
+            async for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    text = chunk.choices[0].delta.content
+                    full_response += text
+                    yield f"event: token\ndata: {json.dumps({'text': text})}\n\n"
+                if chunk.usage:
+                    input_tokens = chunk.usage.prompt_tokens
+                    output_tokens = chunk.usage.completion_tokens
+        else:
+            client = anthropic.Anthropic()
+            with client.messages.stream(
+                model=model_id,
+                max_tokens=2048,
+                system=DATAROOM_SYSTEM_PROMPT,
+                messages=messages,
+            ) as stream:
+                for text in stream.text_stream:
+                    full_response += text
+                    yield f"event: token\ndata: {json.dumps({'text': text})}\n\n"
+                final = stream.get_final_message()
+                input_tokens = final.usage.input_tokens
+                output_tokens = final.usage.output_tokens
+
+        print(
+            f"[dataroom chat] tokens — "
+            f"input: {input_tokens:,} | output: {output_tokens:,}"
+        )
+        await log_token_usage(
+            context_type="dataroom_chat",
+            context_id=dataroom_id,
+            user_email=user_email,
+            model=model_id,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
+        credits = calculate_credits(model_id, input_tokens, output_tokens)
+        await deduct_credits(user_email, credits)
 
         # Send full snippets so the frontend can render expandable source cards.
         # We cap at the top 8 to keep the payload reasonable.

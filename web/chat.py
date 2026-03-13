@@ -226,32 +226,56 @@ async def stream_chat_response(
             user_message=user_message,
         )
 
-        # 5. Stream from Anthropic
-        client = anthropic.Anthropic()
+        # 5. Stream from LLM provider
         full_response = ""
+        input_tokens = 0
+        output_tokens = 0
 
-        with client.messages.stream(
-            model=model_id,
-            max_tokens=2048,
-            system=CHAT_SYSTEM_PROMPT,
-            messages=messages,
-        ) as stream:
-            for text in stream.text_stream:
-                full_response += text
-                yield f"event: token\ndata: {json.dumps({'text': text})}\n\n"
-            final_message = stream.get_final_message()
-            usage = final_message.usage
-            print(f"[chat] tokens — input: {usage.input_tokens:,} | output: {usage.output_tokens:,} | total: {usage.input_tokens + usage.output_tokens:,}")
-            await log_token_usage(
-                context_type="chat",
-                context_id=job_id,
-                user_email=user_email,
+        if model_id.startswith("gpt"):
+            from openai import AsyncOpenAI
+            openai_client = AsyncOpenAI()
+            oai_messages = [{"role": "system", "content": CHAT_SYSTEM_PROMPT}] + messages
+            stream = await openai_client.chat.completions.create(
                 model=model_id,
-                input_tokens=usage.input_tokens,
-                output_tokens=usage.output_tokens,
+                max_tokens=2048,
+                messages=oai_messages,
+                stream=True,
+                stream_options={"include_usage": True},
             )
-            credits = calculate_credits(model_id, usage.input_tokens, usage.output_tokens)
-            await deduct_credits(user_email, credits)
+            async for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    text = chunk.choices[0].delta.content
+                    full_response += text
+                    yield f"event: token\ndata: {json.dumps({'text': text})}\n\n"
+                if chunk.usage:
+                    input_tokens = chunk.usage.prompt_tokens
+                    output_tokens = chunk.usage.completion_tokens
+        else:
+            client = anthropic.Anthropic()
+            with client.messages.stream(
+                model=model_id,
+                max_tokens=2048,
+                system=CHAT_SYSTEM_PROMPT,
+                messages=messages,
+            ) as stream:
+                for text in stream.text_stream:
+                    full_response += text
+                    yield f"event: token\ndata: {json.dumps({'text': text})}\n\n"
+                final_message = stream.get_final_message()
+                input_tokens = final_message.usage.input_tokens
+                output_tokens = final_message.usage.output_tokens
+
+        print(f"[chat] tokens — input: {input_tokens:,} | output: {output_tokens:,} | total: {input_tokens + output_tokens:,}")
+        await log_token_usage(
+            context_type="chat",
+            context_id=job_id,
+            user_email=user_email,
+            model=model_id,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
+        credits = calculate_credits(model_id, input_tokens, output_tokens)
+        await deduct_credits(user_email, credits)
 
         # 6. Send top sources used
         top_sources = chunks[:5]
