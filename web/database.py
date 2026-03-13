@@ -821,6 +821,228 @@ async def increment_credit_usage(user_email: str, amount: int) -> int:
     return usage["chat_credits_used"] + amount
 
 
+async def get_account_summary(user_email: str) -> dict:
+    """
+    Return all data needed for the account page in a single DB call.
+    Covers user info, plan/usage, conversation history (30 days),
+    credit breakdown by context type, and per-model usage.
+    """
+    from web.auth import calculate_credits, _MODEL_PRICING, _DEFAULT_PRICING
+    import math
+
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+
+        # --- User ---
+        async with db.execute(
+            "SELECT email, name, access_tier FROM users WHERE email = ?", (user_email,)
+        ) as cur:
+            user_row = await cur.fetchone()
+        user_row = dict(user_row) if user_row else {}
+
+        is_demo = user_row.get("access_tier") == "demo"
+
+        # --- Plan / subscription ---
+        plan_info = {}
+        billing_period_start = None
+        billing_period_end = None
+        sub_status = "demo" if is_demo else "no_subscription"
+
+        _PLAN_DISPLAY = {
+            "plan_pony": "Pony",
+            "plan_centaur": "Centaur",
+            "plan_unicorn": "Unicorn",
+        }
+
+        if not is_demo:
+            async with db.execute(
+                """SELECT p.id AS plan_id, p.name AS plan_name,
+                          p.memo_limit, p.credit_limit,
+                          s.status, s.current_period_start, s.current_period_end
+                   FROM subscriptions s
+                   JOIN plans p ON s.plan_id = p.id
+                   WHERE s.user_email = ? AND s.status IN ('active', 'past_due', 'cancelled')
+                   ORDER BY s.created_at DESC LIMIT 1""",
+                (user_email,),
+            ) as cur:
+                sub_row = await cur.fetchone()
+            if sub_row:
+                sub_row = dict(sub_row)
+                plan_info = sub_row
+                billing_period_start = sub_row.get("current_period_start")
+                billing_period_end = sub_row.get("current_period_end")
+                sub_status = sub_row.get("status", "active")
+
+        # --- Usage row ---
+        if is_demo:
+            async with db.execute(
+                "SELECT * FROM usage WHERE user_email = ? AND period_start = 'demo'",
+                (user_email,),
+            ) as cur:
+                usage_row = await cur.fetchone()
+        else:
+            period_start = billing_period_start or datetime.utcnow().strftime("%Y-%m-%d")
+            async with db.execute(
+                "SELECT * FROM usage WHERE user_email = ? AND period_start = ?",
+                (user_email, period_start),
+            ) as cur:
+                usage_row = await cur.fetchone()
+
+        usage_row = dict(usage_row) if usage_row else {}
+
+        memo_runs_used = usage_row.get("memo_runs_used", 0)
+        chat_credits_used = usage_row.get("chat_credits_used", 0)
+        rollover_credits = usage_row.get("rollover_credits", 0)
+        top_up_credits = usage_row.get("top_up_credits", 0)
+
+        if is_demo:
+            memo_runs_limit = usage_row.get("memo_limit", 1)
+            chat_credits_limit = usage_row.get("credit_limit", 20)
+        else:
+            memo_runs_limit = plan_info.get("memo_limit", 0)
+            chat_credits_limit = plan_info.get("credit_limit", 0)
+
+        # --- Token usage for last 30 days ---
+        async with db.execute(
+            """SELECT context_type, context_id, model,
+                      input_tokens, output_tokens, created_at
+               FROM token_usage
+               WHERE user_email = ?
+                 AND created_at >= datetime('now', '-30 days')
+               ORDER BY created_at DESC""",
+            (user_email,),
+        ) as cur:
+            token_rows = [dict(r) for r in await cur.fetchall()]
+
+        # --- Credit breakdown by context_type ---
+        breakdown_map = {
+            "chat": 0,
+            "dataroom_chat": 0,
+            "comparison_chat": 0,
+            "comparison_report": 0,
+        }
+        for r in token_rows:
+            c = calculate_credits(r["model"] or "", r["input_tokens"], r["output_tokens"])
+            ct = r["context_type"]
+            if ct in breakdown_map:
+                breakdown_map[ct] += c
+
+        breakdown = {
+            "memo_qa_credits": breakdown_map["chat"],
+            "dealroom_credits": breakdown_map["dataroom_chat"],
+            "comparison_credits": breakdown_map["comparison_chat"] + breakdown_map["comparison_report"],
+        }
+
+        # --- Model usage aggregation ---
+        model_agg: dict[str, dict] = {}
+        for r in token_rows:
+            m = r["model"] or "unknown"
+            if m not in model_agg:
+                model_agg[m] = {"model": m, "credits_used": 0, "call_count": 0}
+            model_agg[m]["credits_used"] += calculate_credits(m, r["input_tokens"], r["output_tokens"])
+            model_agg[m]["call_count"] += 1
+        model_usage = sorted(model_agg.values(), key=lambda x: x["credits_used"], reverse=True)
+
+        # --- Conversation history: aggregate by (context_id, context_type) ---
+        conv_agg: dict[tuple, dict] = {}
+        for r in token_rows:
+            key = (r["context_id"], r["context_type"])
+            if key not in conv_agg:
+                conv_agg[key] = {
+                    "context_id": r["context_id"],
+                    "context_type": r["context_type"],
+                    "credits_used": 0,
+                    "timestamp": r["created_at"],  # first seen = latest (rows DESC)
+                }
+            conv_agg[key]["credits_used"] += calculate_credits(
+                r["model"] or "", r["input_tokens"], r["output_tokens"]
+            )
+            # keep the most recent timestamp (already DESC, so first one wins)
+
+        # Resolve job names by fetching relevant rows
+        job_ids = {k[0] for k, v in conv_agg.items() if v["context_type"] == "chat"}
+        dr_ids = {k[0] for k, v in conv_agg.items() if v["context_type"] == "dataroom_chat"}
+        cmp_ids = {k[0] for k, v in conv_agg.items()
+                   if v["context_type"] in ("comparison_chat", "comparison_report")}
+
+        job_names: dict[str, str] = {}
+        if job_ids:
+            placeholders = ",".join("?" * len(job_ids))
+            async with db.execute(
+                f"SELECT id, company_name FROM jobs WHERE id IN ({placeholders})",
+                list(job_ids),
+            ) as cur:
+                for row in await cur.fetchall():
+                    job_names[row["id"]] = row["company_name"]
+
+        if dr_ids:
+            placeholders = ",".join("?" * len(dr_ids))
+            async with db.execute(
+                f"SELECT id, company_name FROM datarooms WHERE id IN ({placeholders})",
+                list(dr_ids),
+            ) as cur:
+                for row in await cur.fetchall():
+                    job_names[row["id"]] = row["company_name"]
+
+        if cmp_ids:
+            placeholders = ",".join("?" * len(cmp_ids))
+            async with db.execute(
+                f"SELECT id, name FROM comparisons WHERE id IN ({placeholders})",
+                list(cmp_ids),
+            ) as cur:
+                for row in await cur.fetchall():
+                    job_names[row["id"]] = row["name"] or "Comparison"
+
+        _CONTEXT_LABEL = {
+            "chat": "Memo Q&A",
+            "dataroom_chat": "Deal Room Chat",
+            "comparison_chat": "Comparison",
+            "comparison_report": "Comparison",
+        }
+
+        conversation_history = []
+        for (ctx_id, ctx_type), agg in conv_agg.items():
+            ts_raw = agg["timestamp"] or ""
+            ts = ts_raw[:16].replace("T", " ") if ts_raw else ""
+            conversation_history.append({
+                "job_id": ctx_id,
+                "job_name": job_names.get(ctx_id, ctx_id or ""),
+                "context_type": ctx_type,
+                "context_label": _CONTEXT_LABEL.get(ctx_type, ctx_type),
+                "credits_used": agg["credits_used"],
+                "timestamp": ts,
+            })
+
+        # Already ordered newest-first from the DESC query
+        conversation_history = conversation_history[:30]
+
+    plan_id = plan_info.get("plan_id", "demo") if not is_demo else "demo"
+    plan_display = "Demo" if is_demo else _PLAN_DISPLAY.get(plan_id, plan_id)
+
+    return {
+        "user": {
+            "name": user_row.get("name", ""),
+            "email": user_row.get("email", user_email),
+            "plan": plan_id,
+            "plan_display_name": plan_display,
+            "billing_period_start": billing_period_start,
+            "billing_period_end": billing_period_end,
+            "status": sub_status,
+        },
+        "usage": {
+            "memo_runs_used": memo_runs_used,
+            "memo_runs_limit": memo_runs_limit,
+            "chat_credits_used": chat_credits_used,
+            "chat_credits_limit": chat_credits_limit,
+            "rollover_credits": rollover_credits,
+            "topup_credits": top_up_credits,
+            "breakdown": breakdown,
+        },
+        "conversation_history": conversation_history,
+        "model_usage": model_usage,
+    }
+
+
 # Sync versions for use in background threads
 def update_job_sync(job_id, **fields):
     set_clause = ", ".join(f"{k} = ?" for k in fields)

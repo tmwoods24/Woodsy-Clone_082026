@@ -923,3 +923,15 @@ async def get_subscription(request: Request):
         "plan": plan,
         "usage": usage,
     })
+
+
+@router.get("/account/summary")
+async def account_summary(request: Request):
+    """Return all data needed for the account page."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    from web.database import get_account_summary
+    user_email = get_current_user_email(request)
+    data = await get_account_summary(user_email)
+    return JSONResponse(data)
