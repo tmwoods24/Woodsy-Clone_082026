@@ -851,50 +851,14 @@ async def get_account_summary(user_email: str) -> dict:
         is_owner = access_tier == "owner"
         is_demo = access_tier == "demo"
 
-        # Owner accounts: short-circuit — no subscription or usage lookup needed
-        if is_owner:
-            return {
-                "plan_id": "owner",
-                "status": "owner",
-                "user": {
-                    "name": user_row.get("name", ""),
-                    "email": user_row.get("email", user_email),
-                    "plan": "owner",
-                    "plan_display_name": "Owner",
-                    "billing_period_start": None,
-                    "billing_period_end": None,
-                    "status": "owner",
-                },
-                "usage": {
-                    "memo_runs_used": 0,
-                    "memo_runs_limit": None,
-                    "chat_credits_used": 0,
-                    "chat_credits_limit": None,
-                    "rollover_credits": 0,
-                    "topup_credits": 0,
-                    "breakdown": {
-                        "memo_qa_credits": 0,
-                        "dealroom_credits": 0,
-                        "comparison_credits": 0,
-                    },
-                },
-                "conversation_history": [],
-                "model_usage": [],
-            }
-
         # --- Plan / subscription ---
+        # Owners skip subscription lookup but still get real token_usage data below
         plan_info = {}
         billing_period_start = None
         billing_period_end = None
-        sub_status = "demo" if is_demo else "no_subscription"
+        sub_status = "active" if is_owner else ("demo" if is_demo else "no_subscription")
 
-        _PLAN_DISPLAY = {
-            "plan_pony": "Pony",
-            "plan_centaur": "Centaur",
-            "plan_unicorn": "Unicorn",
-        }
-
-        if not is_demo:
+        if not is_demo and not is_owner:
             async with db.execute(
                 """SELECT p.id AS plan_id, p.name AS plan_name,
                           p.memo_limit, p.credit_limit,
@@ -914,12 +878,15 @@ async def get_account_summary(user_email: str) -> dict:
                 sub_status = sub_row.get("status", "active")
 
         # --- Usage row ---
-        if is_demo:
+        if is_owner:
+            usage_row = {}  # owners have no usage row; credits derived from token_usage below
+        elif is_demo:
             async with db.execute(
                 "SELECT * FROM usage WHERE user_email = ? AND period_start = 'demo'",
                 (user_email,),
             ) as cur:
                 usage_row = await cur.fetchone()
+            usage_row = dict(usage_row) if usage_row else {}
         else:
             period_start = billing_period_start or datetime.utcnow().strftime("%Y-%m-%d")
             async with db.execute(
@@ -927,15 +894,17 @@ async def get_account_summary(user_email: str) -> dict:
                 (user_email, period_start),
             ) as cur:
                 usage_row = await cur.fetchone()
-
-        usage_row = dict(usage_row) if usage_row else {}
+            usage_row = dict(usage_row) if usage_row else {}
 
         memo_runs_used = usage_row.get("memo_runs_used", 0)
         chat_credits_used = usage_row.get("chat_credits_used", 0)
         rollover_credits = usage_row.get("rollover_credits", 0)
         top_up_credits = usage_row.get("top_up_credits", 0)
 
-        if is_demo:
+        if is_owner:
+            memo_runs_limit = None
+            chat_credits_limit = None
+        elif is_demo:
             memo_runs_limit = usage_row.get("memo_limit", 1)
             chat_credits_limit = usage_row.get("credit_limit", 20)
         else:
@@ -1056,8 +1025,19 @@ async def get_account_summary(user_email: str) -> dict:
         # Already ordered newest-first from the DESC query
         conversation_history = conversation_history[:30]
 
-    plan_id = plan_info.get("plan_id", "demo") if not is_demo else "demo"
-    plan_display = "Demo" if is_demo else _PLAN_DISPLAY.get(plan_id, plan_id)
+    _PLAN_DISPLAY = {"plan_pony": "Pony", "plan_centaur": "Centaur", "plan_unicorn": "Unicorn"}
+
+    if is_owner:
+        plan_id = "owner"
+        plan_display = "Owner"
+        # For owners, derive chat_credits_used from token_usage breakdown totals
+        chat_credits_used = sum(breakdown_map.values())
+    elif is_demo:
+        plan_id = "demo"
+        plan_display = "Demo"
+    else:
+        plan_id = plan_info.get("plan_id", "")
+        plan_display = _PLAN_DISPLAY.get(plan_id, plan_id)
 
     return {
         # Top-level fields expected by AccountSummary.tsx
