@@ -86,23 +86,36 @@ async def signup(request: Request):
         return JSONResponse({"error": "Email and password are required"}, status_code=400)
     if len(password) < 8:
         return JSONResponse({"error": "Password must be at least 8 characters"}, status_code=400)
-    if not invite_code:
-        return JSONResponse({"error": "Invite code is required"}, status_code=400)
 
     existing = await get_user(email)
     if existing:
         return JSONResponse({"error": "An account with this email already exists"}, status_code=409)
 
+    if not invite_code:
+        # No invite code — create account with no access, send to pricing
+        await create_user(email, hash_password(password), name or None, access_tier="none")
+        await update_last_login(email)
+        token = create_session_token(email)
+        response = JSONResponse({"status": "ok", "email": email, "redirect": "/pricing"})
+        response.set_cookie("session", token, httponly=True, samesite="none", secure=True, max_age=86400)
+        return response
+
+    # Invite code provided — validate it
     code_valid = await use_invite_code(invite_code, email)
     if not code_valid:
         return JSONResponse({"error": "Invalid or already used invite code"}, status_code=400)
 
-    await create_user(email, hash_password(password), name or None, access_tier="demo")
-    await create_demo_usage(email)
-    await update_last_login(email)
+    is_demo = DEMO_INVITE_CODE and invite_code.strip().upper() == DEMO_INVITE_CODE.upper()
+    if is_demo:
+        await create_user(email, hash_password(password), name or None, access_tier="demo")
+        await create_demo_usage(email)
+    else:
+        await create_user(email, hash_password(password), name or None, access_tier="none")
 
+    await update_last_login(email)
     token = create_session_token(email)
-    response = JSONResponse({"status": "ok", "email": email, "redirect": "/"})
+    redirect = "/" if is_demo else "/pricing"
+    response = JSONResponse({"status": "ok", "email": email, "redirect": redirect})
     response.set_cookie("session", token, httponly=True, samesite="none", secure=True, max_age=86400)
     return response
 
