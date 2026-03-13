@@ -24,9 +24,7 @@ SESSION_MAX_AGE = 86400  # 24 hours
 EXTRA_CORS_ORIGINS = [o.strip() for o in os.getenv("EXTRA_CORS_ORIGINS", "").split(",") if o.strip()]
 
 # Invite codes
-INVITE_CODE = os.getenv("INVITE_CODE", "TMWOODS")
 DEMO_INVITE_CODE = os.getenv("DEMO_INVITE_CODE", "YOURFREEDEMO")
-DEMO_MEMO_LIMIT = int(os.getenv("DEMO_MEMO_LIMIT", "1"))
 
 # Admin notifications
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "tmeli@chicagobooth.edu")

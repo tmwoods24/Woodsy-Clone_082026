@@ -81,26 +81,64 @@ async def check_entitlement(
 
     action values
     -------------
-    "memo_run"        — generate a memo (consumes one memo slot)
-    "chat_query"      — send a chat message (consumes one credit)
+    "memo_run"         — generate a memo (consumes one memo slot)
+    "chat_query"       — send a chat message (consumes one credit)
     "model:{model_id}" — use a specific model (no side-effect)
 
     Returns
     -------
-    (True, None)                  — allowed
-    (False, "no_active_subscription")  — no paid plan
-    (False, "memo_limit_reached")      — memo quota exhausted
-    (False, "credit_limit_reached")    — credit quota exhausted
-    (False, "model_not_allowed")       — model not on their plan
+    (True, None)
+    (False, "no_active_subscription")
+    (False, "memo_limit_reached")
+    (False, "credit_limit_reached")
+    (False, "model_not_allowed")
+    (False, "demo_exhausted")
     """
-    # Local imports to avoid circular dependency at module load time
     from web.database import (
+        get_user,
         get_user_plan,
         get_user_usage,
         increment_memo_usage,
         increment_credit_usage,
+        get_demo_usage,
+        increment_usage_field,
     )
 
+    user = await get_user(user_email)
+    is_demo = user and user.get("access_tier") == "demo"
+
+    # ------------------------------------------------------------------
+    # Demo path — fixed allowance, no plan or billing period required
+    # ------------------------------------------------------------------
+    if is_demo:
+        usage = await get_demo_usage(user_email)
+        if not usage:
+            return False, "demo_exhausted"
+
+        memo_limit = usage.get("memo_limit") or 1
+        credit_limit = usage.get("credit_limit") or 20
+
+        # Demo users can use any model family
+        if action.startswith("model:"):
+            return True, None
+
+        if action == "memo_run":
+            if usage["memo_runs_used"] >= memo_limit:
+                return False, "demo_exhausted"
+            await increment_usage_field(usage["id"], "memo_runs_used")
+            return True, None
+
+        if action == "chat_query":
+            if usage["chat_credits_used"] >= credit_limit:
+                return False, "demo_exhausted"
+            await increment_usage_field(usage["id"], "chat_credits_used")
+            return True, None
+
+        return True, None
+
+    # ------------------------------------------------------------------
+    # Paid plan path
+    # ------------------------------------------------------------------
     plan = await get_user_plan(user_email)
     if not plan:
         return False, "no_active_subscription"
@@ -111,9 +149,6 @@ async def check_entitlement(
 
     plan_id = plan["id"]
 
-    # ------------------------------------------------------------------
-    # Model access check (no side-effects)
-    # ------------------------------------------------------------------
     if action.startswith("model:"):
         model_id = action[len("model:"):]
         allowed_families = _PLAN_MODEL_TIERS.get(plan_id)
@@ -123,33 +158,20 @@ async def check_entitlement(
                 return False, "model_not_allowed"
         return True, None
 
-    # ------------------------------------------------------------------
-    # Memo run check
-    # ------------------------------------------------------------------
     if action == "memo_run":
-        memo_limit = plan["memo_limit"]
-        memo_used = usage["memo_runs_used"]
-        if memo_used >= memo_limit:
+        if usage["memo_runs_used"] >= plan["memo_limit"]:
             return False, "memo_limit_reached"
         await increment_memo_usage(user_email)
         return True, None
 
-    # ------------------------------------------------------------------
-    # Chat credit check
-    # Subscription credits are depleted first; rollover + top_up extend.
-    # total_available = credit_limit + rollover_credits + top_up_credits
-    #                   - chat_credits_used
-    # ------------------------------------------------------------------
     if action == "chat_query":
         credit_limit = plan["credit_limit"]
         credits_used = usage["chat_credits_used"]
         rollover = usage.get("rollover_credits") or 0
         top_up = usage.get("top_up_credits") or 0
-        total_available = credit_limit + rollover + top_up - credits_used
-        if total_available <= 0:
+        if credit_limit + rollover + top_up - credits_used <= 0:
             return False, "credit_limit_reached"
         await increment_credit_usage(user_email, 1)
         return True, None
 
-    # Unknown action — allow by default
     return True, None

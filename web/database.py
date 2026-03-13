@@ -4,7 +4,7 @@ import uuid
 import aiosqlite
 import sqlite3
 from datetime import datetime
-from web.config import DB_PATH, INVITE_CODE, DEMO_INVITE_CODE
+from web.config import DB_PATH, DEMO_INVITE_CODE
 
 CREATE_JOBS_TABLE = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -132,6 +132,8 @@ CREATE TABLE IF NOT EXISTS usage (
     chat_credits_used INTEGER NOT NULL DEFAULT 0,
     rollover_credits INTEGER NOT NULL DEFAULT 0,
     top_up_credits INTEGER NOT NULL DEFAULT 0,
+    memo_limit INTEGER,
+    credit_limit INTEGER,
     created_at TEXT DEFAULT (datetime('now')),
     FOREIGN KEY (user_email) REFERENCES users(email)
 )
@@ -164,7 +166,12 @@ async def init_db():
             SEED_PLANS,
         )
         # Migrations for existing DBs
-        for col, table in [("last_login TEXT", "users"), ("access_tier TEXT DEFAULT 'full'", "users")]:
+        for col, table in [
+            ("last_login TEXT", "users"),
+            ("access_tier TEXT DEFAULT 'full'", "users"),
+            ("memo_limit INTEGER", "usage"),
+            ("credit_limit INTEGER", "usage"),
+        ]:
             try:
                 await db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
             except Exception:
@@ -241,9 +248,7 @@ async def create_invite_code() -> str:
 
 
 async def use_invite_code(code: str, email: str) -> bool:
-    # Static reusable invite codes
-    if INVITE_CODE and code.strip().upper() == INVITE_CODE.upper():
-        return True
+    # Static demo invite code
     if DEMO_INVITE_CODE and code.strip().upper() == DEMO_INVITE_CODE.upper():
         return True
 
@@ -527,6 +532,47 @@ async def get_token_usage_by_user(user_email: str) -> list[dict]:
         ) as cursor:
             rows = await cursor.fetchall()
             return [dict(row) for row in rows]
+
+
+# --- Demo Usage ---
+
+DEMO_MEMO_LIMIT = 1
+DEMO_CREDIT_LIMIT = 20
+
+
+async def create_demo_usage(user_email: str):
+    """Create a fixed, non-resetting usage row for a demo user."""
+    usage_id = uuid.uuid4().hex[:16]
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            """INSERT OR IGNORE INTO usage
+               (id, user_email, period_start, memo_limit, credit_limit)
+               VALUES (?, ?, 'demo', ?, ?)""",
+            (usage_id, user_email, DEMO_MEMO_LIMIT, DEMO_CREDIT_LIMIT),
+        )
+        await db.commit()
+
+
+async def get_demo_usage(user_email: str) -> dict | None:
+    """Return the demo usage row for a user (period_start = 'demo')."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM usage WHERE user_email = ? AND period_start = 'demo'",
+            (user_email,),
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+async def increment_usage_field(usage_id: str, field: str):
+    """Increment a single integer field on a usage row by 1."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            f"UPDATE usage SET {field} = {field} + 1 WHERE id = ?",
+            (usage_id,),
+        )
+        await db.commit()
 
 
 # --- Plans, Subscriptions, Usage ---

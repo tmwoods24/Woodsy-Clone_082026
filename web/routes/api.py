@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 
 from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email, check_entitlement
 from web.config import (
-    ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE, DEMO_MEMO_LIMIT,
+    ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE,
     ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR, MAX_UPLOAD_SIZE_MB,
     STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
     STRIPE_PRICE_PONY, STRIPE_PRICE_CENTAUR, STRIPE_PRICE_UNICORN,
@@ -20,7 +20,7 @@ from web.config import (
 from web.config import CHROMA_DB_DIR
 from web.database import (
     create_job, get_job, list_jobs, create_user, get_user, use_invite_code,
-    create_invite_code, update_last_login, list_users, count_user_jobs,
+    create_invite_code, update_last_login, list_users,
     update_user_tier, save_chat_message, get_chat_history, delete_job, rename_job,
     create_comparison, get_comparison, list_comparisons, delete_comparison,
     save_comparison_message, get_comparison_history, update_comparison_report_path,
@@ -29,6 +29,7 @@ from web.database import (
     create_or_update_subscription, update_subscription_period,
     cancel_subscription_by_stripe_id, reset_period_usage,
     get_subscription_by_stripe_id,
+    create_demo_usage,
 )
 
 stripe.api_key = STRIPE_SECRET_KEY
@@ -96,15 +97,12 @@ async def signup(request: Request):
     if not code_valid:
         return JSONResponse({"error": "Invalid or already used invite code"}, status_code=400)
 
-    # Set access tier based on invite code
-    is_demo = DEMO_INVITE_CODE and invite_code.strip().upper() == DEMO_INVITE_CODE.upper()
-    access_tier = "demo" if is_demo else "full"
-
-    await create_user(email, hash_password(password), name or None, access_tier=access_tier)
+    await create_user(email, hash_password(password), name or None, access_tier="demo")
+    await create_demo_usage(email)
     await update_last_login(email)
 
     token = create_session_token(email)
-    response = JSONResponse({"status": "ok", "email": email})
+    response = JSONResponse({"status": "ok", "email": email, "redirect": "/"})
     response.set_cookie("session", token, httponly=True, samesite="none", secure=True, max_age=86400)
     return response
 
@@ -149,18 +147,7 @@ async def create_extraction_job(request: Request):
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    # Check demo tier usage limit
     user_email = get_current_user_email(request)
-    user = None
-    if user_email:
-        user = await get_user(user_email)
-        if user and user.get("access_tier") == "demo":
-            job_count = await count_user_jobs(user_email)
-            if job_count >= DEMO_MEMO_LIMIT:
-                return JSONResponse(
-                    {"error": "demo_limit_reached", "detail": "You've used your free demo. Request full access to generate more memos."},
-                    status_code=403,
-                )
 
     form = await request.form()
     company_name = form.get("company_name", "").strip()
@@ -176,8 +163,8 @@ async def create_extraction_job(request: Request):
     }
     model = MODEL_ALIASES.get(raw_model, raw_model)
 
-    # Entitlement check for subscribed (non-demo) users
-    if user_email and user and user.get("access_tier") not in ("demo",):
+    # Entitlement check — applies to all users (demo and paid)
+    if user_email:
         _ok, _reason = await check_entitlement(user_email, f"model:{model}")
         if not _ok:
             raise HTTPException(status_code=403, detail=_reason)
@@ -338,16 +325,14 @@ async def chat(job_id: str, request: Request):
     model_id = body.get("model", "claude-sonnet-4-5")
     user_email = get_current_user_email(request)
 
-    # Entitlement check for subscribed (non-demo) users
+    # Entitlement check — applies to all users (demo and paid)
     if user_email:
-        _chat_user = await get_user(user_email)
-        if _chat_user and _chat_user.get("access_tier") not in ("demo",):
-            _ok, _reason = await check_entitlement(user_email, f"model:{model_id}")
-            if not _ok:
-                raise HTTPException(status_code=403, detail=_reason)
-            _ok, _reason = await check_entitlement(user_email, "chat_query")
-            if not _ok:
-                raise HTTPException(status_code=403, detail=_reason)
+        _ok, _reason = await check_entitlement(user_email, f"model:{model_id}")
+        if not _ok:
+            raise HTTPException(status_code=403, detail=_reason)
+        _ok, _reason = await check_entitlement(user_email, "chat_query")
+        if not _ok:
+            raise HTTPException(status_code=403, detail=_reason)
 
     # Save user message to DB
     await save_chat_message(job_id, "user", user_message)

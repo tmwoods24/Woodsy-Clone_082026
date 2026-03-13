@@ -1,3 +1,29 @@
+// --- Demo Exhausted Banner ---
+
+function showDemoExhaustedBanner(anchorEl) {
+    // Remove any existing banner
+    const existing = document.getElementById('demo-exhausted-banner');
+    if (existing) existing.remove();
+
+    const banner = document.createElement('div');
+    banner.id = 'demo-exhausted-banner';
+    banner.style.cssText = [
+        'background:#fff3cd', 'border:1px solid #ffc107', 'border-radius:8px',
+        'padding:1rem 1.25rem', 'margin-top:1rem', 'color:#333', 'font-size:.95rem',
+    ].join(';');
+    banner.innerHTML = `
+        <strong>You've used your free demo access.</strong>
+        <span style="margin-left:.25rem">
+            <a href="/pricing" style="color:#2563eb;text-decoration:underline">Choose a plan to continue</a>.
+        </span>
+    `;
+
+    const target = anchorEl || document.body;
+    target.insertAdjacentElement('afterend', banner);
+    banner.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+
 // --- Upload Page ---
 
 const CATEGORIES = [
@@ -105,9 +131,13 @@ function initUploadPage() {
                 }
             })
             .catch(err => {
-                alert(err.message);
                 submitBtn.disabled = false;
                 submitBtn.textContent = 'Generate Memo';
+                if (err.message === 'demo_exhausted') {
+                    showDemoExhaustedBanner(form);
+                } else {
+                    alert(err.message);
+                }
             });
     });
 }
