@@ -1008,14 +1008,21 @@ async def get_account_summary(user_email: str) -> dict:
             "comparison_chat": "Comparison",
             "comparison_report": "Comparison",
         }
+        _DELETED_LABEL = {
+            "chat": "Deleted Memo",
+            "dataroom_chat": "Deleted Deal Room",
+            "comparison_chat": "Deleted Comparison",
+            "comparison_report": "Deleted Comparison",
+        }
 
         conversation_history = []
         for (ctx_id, ctx_type), agg in conv_agg.items():
             ts_raw = agg["timestamp"] or ""
             ts = ts_raw[:16].replace("T", " ") if ts_raw else ""
+            fallback = _DELETED_LABEL.get(ctx_type, "Deleted Session")
             conversation_history.append({
                 "job_id": ctx_id,
-                "job_name": job_names.get(ctx_id, ctx_id or ""),
+                "job_name": job_names.get(ctx_id, fallback),
                 "context_type": ctx_type,
                 "context_label": _CONTEXT_LABEL.get(ctx_type, ctx_type),
                 "credits_used": agg["credits_used"],
