@@ -5,11 +5,18 @@ import tempfile
 from pathlib import Path
 from typing import List
 
+import stripe
 from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 
 from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email
-from web.config import ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE, DEMO_MEMO_LIMIT, ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR, MAX_UPLOAD_SIZE_MB
+from web.config import (
+    ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE, DEMO_MEMO_LIMIT,
+    ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR, MAX_UPLOAD_SIZE_MB,
+    STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
+    STRIPE_PRICE_PONY, STRIPE_PRICE_CENTAUR, STRIPE_PRICE_UNICORN,
+    FRONTEND_URL,
+)
 from web.config import CHROMA_DB_DIR
 from web.database import (
     create_job, get_job, list_jobs, create_user, get_user, use_invite_code,
@@ -18,7 +25,19 @@ from web.database import (
     create_comparison, get_comparison, list_comparisons, delete_comparison,
     save_comparison_message, get_comparison_history, update_comparison_report_path,
     get_token_usage_summary,
+    get_plan_by_id, get_user_plan, get_user_usage,
+    create_or_update_subscription, update_subscription_period,
+    cancel_subscription_by_stripe_id, reset_period_usage,
+    get_subscription_by_stripe_id,
 )
+
+stripe.api_key = STRIPE_SECRET_KEY
+
+_PRICE_MAP = {
+    "plan_pony": STRIPE_PRICE_PONY,
+    "plan_centaur": STRIPE_PRICE_CENTAUR,
+    "plan_unicorn": STRIPE_PRICE_UNICORN,
+}
 from web.jobs import start_job
 
 router = APIRouter()
@@ -727,3 +746,120 @@ async def upgrade_user(request: Request):
         raise HTTPException(status_code=404, detail="User not found")
     await update_user_tier(email, "full")
     return JSONResponse({"status": "ok", "email": email, "access_tier": "full"})
+
+
+# ---------------------------------------------------------------------------
+# Stripe billing
+# ---------------------------------------------------------------------------
+
+@router.post("/subscribe")
+async def create_checkout_session(request: Request):
+    """Create a Stripe Checkout session for the selected plan."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    body = await request.json()
+    plan_id = (body.get("plan_id") or "").strip()
+    price_id = _PRICE_MAP.get(plan_id)
+    if not price_id:
+        raise HTTPException(status_code=400, detail=f"Unknown plan_id: {plan_id}")
+
+    user_email = get_current_user_email(request)
+
+    try:
+        session = stripe.checkout.Session.create(
+            mode="subscription",
+            payment_method_types=["card"],
+            line_items=[{"price": price_id, "quantity": 1}],
+            customer_email=user_email,
+            client_reference_id=plan_id,
+            success_url=f"{FRONTEND_URL}/?checkout=success",
+            cancel_url=f"{FRONTEND_URL}/?checkout=cancelled",
+        )
+    except stripe.StripeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    return JSONResponse({"checkout_url": session.url})
+
+
+@router.post("/webhook")
+async def stripe_webhook(request: Request):
+    """Handle Stripe webhook events."""
+    payload = await request.body()
+    sig_header = request.headers.get("stripe-signature", "")
+
+    try:
+        event = stripe.Webhook.construct_event(payload, sig_header, STRIPE_WEBHOOK_SECRET)
+    except stripe.errors.SignatureVerificationError:
+        raise HTTPException(status_code=400, detail="Invalid signature")
+
+    etype = event["type"]
+    data = event["data"]["object"]
+
+    if etype == "checkout.session.completed":
+        # Subscription activated — link plan to user
+        user_email = data.get("customer_email") or data.get("customer_details", {}).get("email")
+        plan_id = data.get("client_reference_id")
+        stripe_sub_id = data.get("subscription")
+        stripe_customer_id = data.get("customer")
+
+        if user_email and plan_id and stripe_sub_id:
+            # Fetch subscription to get period dates
+            try:
+                sub = stripe.Subscription.retrieve(stripe_sub_id)
+                period_start = sub["current_period_start"]
+                period_end = sub["current_period_end"]
+            except Exception:
+                period_start = period_end = None
+
+            await create_or_update_subscription(
+                user_email=user_email,
+                plan_id=plan_id,
+                status="active",
+                period_start=period_start,
+                period_end=period_end,
+                stripe_sub_id=stripe_sub_id,
+                stripe_customer_id=stripe_customer_id,
+            )
+
+    elif etype == "invoice.paid":
+        # Renewal — reset usage for the new period
+        stripe_sub_id = data.get("subscription")
+        if stripe_sub_id:
+            sub_row = await get_subscription_by_stripe_id(stripe_sub_id)
+            if sub_row:
+                try:
+                    sub = stripe.Subscription.retrieve(stripe_sub_id)
+                    period_start = sub["current_period_start"]
+                    period_end = sub["current_period_end"]
+                except Exception:
+                    period_start = period_end = None
+
+                plan = await get_plan_by_id(sub_row["plan_id"])
+                rollover = plan.get("rollover_credits", 0) if plan else 0
+
+                await update_subscription_period(sub_row["user_email"], period_start, period_end)
+                await reset_period_usage(sub_row["user_email"], period_start, rollover_credits=rollover)
+
+    elif etype == "customer.subscription.deleted":
+        stripe_sub_id = data.get("id")
+        if stripe_sub_id:
+            await cancel_subscription_by_stripe_id(stripe_sub_id)
+
+    return JSONResponse({"status": "ok"})
+
+
+@router.get("/subscription")
+async def get_subscription(request: Request):
+    """Return the current user's plan, usage, and limits."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    user_email = get_current_user_email(request)
+    plan = await get_user_plan(user_email)
+    usage = await get_user_usage(user_email)
+
+    return JSONResponse({
+        "plan": plan,
+        "usage": usage,
+    })

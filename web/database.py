@@ -531,6 +531,95 @@ async def get_token_usage_by_user(user_email: str) -> list[dict]:
 
 # --- Plans, Subscriptions, Usage ---
 
+async def get_plan_by_id(plan_id: str) -> dict | None:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+async def get_subscription_by_stripe_id(stripe_sub_id: str) -> dict | None:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM subscriptions WHERE stripe_subscription_id = ?", (stripe_sub_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+async def create_or_update_subscription(
+    user_email: str,
+    plan_id: str,
+    status: str,
+    period_start: str = None,
+    period_end: str = None,
+    stripe_sub_id: str = None,
+    stripe_customer_id: str = None,
+):
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with db.execute(
+            "SELECT id FROM subscriptions WHERE user_email = ?", (user_email,)
+        ) as cursor:
+            existing = await cursor.fetchone()
+
+        if existing:
+            await db.execute(
+                """UPDATE subscriptions
+                   SET plan_id = ?, status = ?, current_period_start = ?,
+                       current_period_end = ?, stripe_subscription_id = ?,
+                       stripe_customer_id = ?
+                   WHERE user_email = ?""",
+                (plan_id, status, period_start, period_end,
+                 stripe_sub_id, stripe_customer_id, user_email),
+            )
+        else:
+            sub_id = uuid.uuid4().hex[:16]
+            await db.execute(
+                """INSERT INTO subscriptions
+                   (id, user_email, plan_id, status, current_period_start,
+                    current_period_end, stripe_subscription_id, stripe_customer_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (sub_id, user_email, plan_id, status, period_start,
+                 period_end, stripe_sub_id, stripe_customer_id),
+            )
+        await db.commit()
+
+
+async def update_subscription_period(user_email: str, period_start: str, period_end: str):
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            """UPDATE subscriptions
+               SET current_period_start = ?, current_period_end = ?
+               WHERE user_email = ?""",
+            (period_start, period_end, user_email),
+        )
+        await db.commit()
+
+
+async def cancel_subscription_by_stripe_id(stripe_sub_id: str):
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "UPDATE subscriptions SET status = 'cancelled' WHERE stripe_subscription_id = ?",
+            (stripe_sub_id,),
+        )
+        await db.commit()
+
+
+async def reset_period_usage(user_email: str, period_start: str, rollover_credits: int = 0):
+    """Create a fresh usage row for a new billing period, carrying over rollover credits."""
+    usage_id = uuid.uuid4().hex[:16]
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            """INSERT OR IGNORE INTO usage (id, user_email, period_start, rollover_credits)
+               VALUES (?, ?, ?, ?)""",
+            (usage_id, user_email, period_start, rollover_credits),
+        )
+        await db.commit()
+
+
+
 async def get_user_plan(user_email: str) -> dict | None:
     """Return the active plan for a user, or None if no active subscription."""
     async with aiosqlite.connect(str(DB_PATH)) as db:

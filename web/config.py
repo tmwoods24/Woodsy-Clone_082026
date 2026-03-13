@@ -35,6 +35,14 @@ ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "tmeli@chicagobooth.edu")
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
 EMAIL_FROM = os.getenv("EMAIL_FROM", "VC Diligence Agent <onboarding@resend.dev>")
 
+# Stripe
+STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "")
+STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "")
+STRIPE_PRICE_PONY = os.getenv("STRIPE_PRICE_PONY", "")
+STRIPE_PRICE_CENTAUR = os.getenv("STRIPE_PRICE_CENTAUR", "")
+STRIPE_PRICE_UNICORN = os.getenv("STRIPE_PRICE_UNICORN", "")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "https://woodsy-ai.com")
+
 # Jobs
 MAX_CONCURRENT_JOBS = 2
 ALLOWED_EXTENSIONS = {".pdf", ".pptx", ".ppt", ".docx", ".doc", ".xlsx", ".xls", ".txt", ".md"}
