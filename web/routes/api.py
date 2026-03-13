@@ -91,12 +91,15 @@ async def signup(request: Request):
     if existing:
         return JSONResponse({"error": "An account with this email already exists"}, status_code=409)
 
+    from web.config import ADMIN_EMAIL
+
     if not invite_code:
         # No invite code — create account with no access, send to pricing
         await create_user(email, hash_password(password), name or None, access_tier="none")
         await update_last_login(email)
         token = create_session_token(email)
-        response = JSONResponse({"status": "ok", "email": email, "redirect": "/pricing"})
+        is_admin = ADMIN_EMAIL and email.lower() == ADMIN_EMAIL.lower()
+        response = JSONResponse({"status": "ok", "email": email, "is_admin": bool(is_admin), "redirect": "/pricing"})
         response.set_cookie("session", token, httponly=True, samesite="none", secure=True, max_age=86400)
         return response
 
@@ -114,8 +117,9 @@ async def signup(request: Request):
 
     await update_last_login(email)
     token = create_session_token(email)
+    is_admin = ADMIN_EMAIL and email.lower() == ADMIN_EMAIL.lower()
     redirect = "/" if is_demo else "/pricing"
-    response = JSONResponse({"status": "ok", "email": email, "redirect": redirect})
+    response = JSONResponse({"status": "ok", "email": email, "is_admin": bool(is_admin), "redirect": redirect})
     response.set_cookie("session", token, httponly=True, samesite="none", secure=True, max_age=86400)
     return response
 
@@ -135,7 +139,9 @@ async def login(request: Request):
 
     await update_last_login(email)
     token = create_session_token(email)
-    response = JSONResponse({"status": "ok", "email": email})
+    from web.config import ADMIN_EMAIL
+    is_admin = ADMIN_EMAIL and email.lower() == ADMIN_EMAIL.lower()
+    response = JSONResponse({"status": "ok", "email": email, "is_admin": bool(is_admin)})
     response.set_cookie("session", token, httponly=True, samesite="none", secure=True, max_age=86400)
     return response
 
