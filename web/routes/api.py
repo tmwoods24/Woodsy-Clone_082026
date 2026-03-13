@@ -844,23 +844,46 @@ async def stripe_webhook(request: Request):
             )
 
     elif etype == "invoice.paid":
-        # Renewal — reset usage for the new period
+        # Renewal — advance period, calculate rollover, reset usage
         stripe_sub_id = data.get("subscription")
         if stripe_sub_id:
             sub_row = await get_subscription_by_stripe_id(stripe_sub_id)
             if sub_row:
-                try:
-                    sub = stripe.Subscription.retrieve(stripe_sub_id)
-                    period_start = sub["current_period_start"]
-                    period_end = sub["current_period_end"]
-                except Exception:
-                    period_start = period_end = None
+                from datetime import datetime as _dt
 
-                plan = await get_plan_by_id(sub_row["plan_id"])
-                rollover = plan.get("rollover_credits", 0) if plan else 0
+                user_email = sub_row["user_email"]
+                plan_id = sub_row["plan_id"]
 
-                await update_subscription_period(sub_row["user_email"], period_start, period_end)
-                await reset_period_usage(sub_row["user_email"], period_start, rollover_credits=rollover)
+                # Period dates come straight from the invoice object (Unix timestamps)
+                period_start = data.get("period_start")
+                period_end = data.get("period_end")
+
+                # Read the CURRENT (expiring) usage before we create the new row,
+                # so we can calculate how many subscription credits went unused.
+                current_usage = await get_user_usage(user_email)
+
+                # Rollover: Unicorn only — carry forward unused subscription credits,
+                # capped at 600 so they stay in a separate bucket from the base pool.
+                rollover = 0
+                if plan_id == "plan_unicorn" and current_usage:
+                    plan = await get_plan_by_id(plan_id)
+                    credit_limit = plan["credit_limit"] if plan else 600
+                    credits_used = current_usage.get("chat_credits_used", 0)
+                    unused_sub_credits = max(0, credit_limit - credits_used)
+                    rollover = min(unused_sub_credits, 600)
+
+                # Advance the subscription period window
+                await update_subscription_period(user_email, period_start, period_end)
+
+                # Insert a fresh usage row for the new period (memo_runs_used and
+                # chat_credits_used start at 0 by column default; rollover carried over).
+                await reset_period_usage(user_email, period_start, rollover_credits=rollover)
+
+                print(
+                    f"[billing] invoice.paid — user={user_email} plan={plan_id} "
+                    f"period={period_start}→{period_end} rollover_credits={rollover} "
+                    f"at {_dt.utcnow().isoformat()}Z"
+                )
 
     elif etype == "customer.subscription.deleted":
         stripe_sub_id = data.get("id")
