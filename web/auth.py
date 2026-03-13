@@ -201,3 +201,28 @@ async def check_entitlement(
         return True, None, None  # actual deduction happens after API call
 
     return True, None, None
+
+
+# ---------------------------------------------------------------------------
+# Resource ownership enforcement
+# ---------------------------------------------------------------------------
+
+async def check_resource_ownership(resource_user_email: str | None, request_user_email: str) -> None:
+    """
+    Raise HTTP 403 if *request_user_email* does not own the resource.
+
+    Legacy resources with no owner (resource_user_email is None) are accessible
+    to any authenticated user for backwards compatibility.
+    Owner-tier accounts bypass the check.
+    """
+    from fastapi import HTTPException as _HTTPException
+    if resource_user_email is None:
+        return  # pre-isolation resource — allow
+    if resource_user_email == request_user_email:
+        return  # owner match
+    # Owner-tier bypass (async import avoids circular dependency)
+    from web.database import get_user as _get_user
+    user = await _get_user(request_user_email)
+    if user and user.get("access_tier") == "owner":
+        return
+    raise _HTTPException(status_code=403, detail="Access denied")

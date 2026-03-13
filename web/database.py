@@ -310,12 +310,16 @@ async def get_job(job_id) -> dict | None:
             return dict(row)
 
 
-async def list_jobs(limit=50) -> list[dict]:
+async def list_jobs(limit=50, user_email: str = None) -> list[dict]:
     async with aiosqlite.connect(str(DB_PATH)) as db:
         db.row_factory = aiosqlite.Row
-        async with db.execute(
-            "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
-        ) as cursor:
+        if user_email:
+            query = "SELECT * FROM jobs WHERE user_email = ? ORDER BY created_at DESC LIMIT ?"
+            params = (user_email, limit)
+        else:
+            query = "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?"
+            params = (limit,)
+        async with db.execute(query, params) as cursor:
             rows = await cursor.fetchall()
             return [dict(row) for row in rows]
 

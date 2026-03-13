@@ -2,7 +2,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from web.auth import is_authenticated
+from web.auth import is_authenticated, get_current_user_email, check_resource_ownership
 from web.config import TEMPLATES_DIR
 from web.database import get_job, list_jobs, list_comparisons
 
@@ -31,6 +31,11 @@ async def job_status_page(request: Request, job_id: str):
     job = await get_job(job_id)
     if not job:
         return RedirectResponse(url="/", status_code=303)
+    user_email = get_current_user_email(request)
+    try:
+        await check_resource_ownership(job.get("user_email"), user_email)
+    except Exception:
+        return RedirectResponse(url="/", status_code=303)
     return templates.TemplateResponse("job_status.html", {"request": request, "job": job})
 
 
@@ -38,9 +43,8 @@ async def job_status_page(request: Request, job_id: str):
 async def job_history_page(request: Request):
     if not is_authenticated(request):
         return RedirectResponse(url="/login", status_code=303)
-    jobs = await list_jobs()
-    from web.auth import get_current_user_email
     user_email = get_current_user_email(request)
+    jobs = await list_jobs(user_email=user_email)
     comparisons = await list_comparisons(user_email)
     return templates.TemplateResponse("job_history.html", {"request": request, "jobs": jobs, "comparisons": comparisons})
 

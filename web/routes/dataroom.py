@@ -12,7 +12,7 @@ import chromadb
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from web.auth import is_authenticated, get_current_user_email, check_entitlement
+from web.auth import is_authenticated, get_current_user_email, check_entitlement, check_resource_ownership
 from web.config import ALLOWED_EXTENSIONS, CHROMA_DB_DIR, MAX_UPLOAD_SIZE_MB
 from web.dataroom_db import (
     create_dataroom,
@@ -113,6 +113,8 @@ async def api_get_dataroom(request: Request, dataroom_id: str):
     session = await get_dataroom(dataroom_id)
     if not session:
         raise HTTPException(status_code=404, detail="Dataroom not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(session.get("user_email"), user_email)
     return JSONResponse(session)
 
 
@@ -124,6 +126,8 @@ async def api_rename_dataroom(request: Request, dataroom_id: str):
     session = await get_dataroom(dataroom_id)
     if not session:
         raise HTTPException(status_code=404, detail="Dataroom not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(session.get("user_email"), user_email)
 
     body = await request.json()
     new_name = (body.get("company_name") or "").strip()
@@ -142,6 +146,8 @@ async def api_delete_dataroom(request: Request, dataroom_id: str):
     session = await get_dataroom(dataroom_id)
     if not session:
         raise HTTPException(status_code=404, detail="Dataroom not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(session.get("user_email"), user_email)
 
     # Delete ChromaDB collection
     try:
@@ -168,6 +174,8 @@ async def api_dataroom_chat(request: Request, dataroom_id: str):
     session = await get_dataroom(dataroom_id)
     if not session:
         raise HTTPException(status_code=404, detail="Dataroom not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(session.get("user_email"), user_email)
     if session["status"] != "ready":
         raise HTTPException(
             status_code=409,
@@ -179,8 +187,6 @@ async def api_dataroom_chat(request: Request, dataroom_id: str):
     if not user_message:
         raise HTTPException(status_code=400, detail="message is required")
     model_id = body.get("model", "claude-sonnet-4-5")
-
-    user_email = get_current_user_email(request)
     if user_email:
         _ok, _reason, _extra = await check_entitlement(user_email, f"model:{model_id}")
         if not _ok:
@@ -209,6 +215,8 @@ async def api_dataroom_history(request: Request, dataroom_id: str):
     session = await get_dataroom(dataroom_id)
     if not session:
         raise HTTPException(status_code=404, detail="Dataroom not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(session.get("user_email"), user_email)
 
     messages = await get_dataroom_history(dataroom_id)
     return JSONResponse(messages)

@@ -9,7 +9,7 @@ import stripe
 from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 
-from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email, check_entitlement
+from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email, check_entitlement, check_resource_ownership
 from web.config import (
     ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE,
     ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR, MAX_UPLOAD_SIZE_MB,
@@ -282,7 +282,8 @@ async def create_extraction_job(request: Request):
 async def api_list_jobs(request: Request):
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Not authenticated")
-    jobs = await list_jobs()
+    user_email = get_current_user_email(request)
+    jobs = await list_jobs(user_email=user_email)
     return JSONResponse(jobs)
 
 
@@ -293,6 +294,8 @@ async def api_get_job(request: Request, job_id: str):
     job = await get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(job.get("user_email"), user_email)
     return JSONResponse(job)
 
 
@@ -304,6 +307,8 @@ async def download_result(request: Request, job_id: str, fmt: str):
     job = await get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(job.get("user_email"), user_email)
     if job["status"] != "completed":
         raise HTTPException(status_code=400, detail="Job not completed yet")
 
@@ -347,6 +352,8 @@ async def chat(job_id: str, request: Request):
     job = await get_job(job_id)
     if not job or job["status"] != "completed":
         raise HTTPException(status_code=404, detail="Job not found or not completed")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(job.get("user_email"), user_email)
 
     body = await request.json()
     user_message = body.get("message", "").strip()
@@ -356,7 +363,6 @@ async def chat(job_id: str, request: Request):
     from web.chat import stream_chat_response
 
     model_id = body.get("model", "claude-sonnet-4-5")
-    user_email = get_current_user_email(request)
 
     # Entitlement check — applies to all users (demo and paid)
     if user_email:
@@ -392,6 +398,8 @@ async def chat_history(job_id: str, request: Request):
     job = await get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(job.get("user_email"), user_email)
 
     messages = await get_chat_history(job_id)
     return JSONResponse({"messages": messages})
@@ -408,6 +416,8 @@ async def delete_job_endpoint(job_id: str, request: Request):
     job = await get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(job.get("user_email"), user_email)
 
     # Don't allow deleting jobs that are still processing
     if job["status"] in ("pending", "processing"):
@@ -450,6 +460,8 @@ async def update_job_endpoint(job_id: str, request: Request):
     job = await get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(job.get("user_email"), user_email)
 
     body = await request.json()
     new_name = body.get("company_name", "").strip()
@@ -483,6 +495,8 @@ async def email_memo_summary(request: Request, job_id: str):
     job = await get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    _user_email = get_current_user_email(request)
+    await check_resource_ownership(job.get("user_email"), _user_email)
     if job["status"] != "completed":
         raise HTTPException(status_code=400, detail="Job not completed yet")
 
@@ -587,12 +601,13 @@ async def create_comparison_endpoint(request: Request):
     if not isinstance(job_ids, list) or len(job_ids) < 2:
         raise HTTPException(status_code=400, detail="At least 2 job IDs are required")
 
-    # Validate all jobs exist and are completed
+    # Validate all jobs exist, are completed, and belong to the requesting user
     user_email = get_current_user_email(request)
     for jid in job_ids:
         job = await get_job(jid)
         if not job:
             raise HTTPException(status_code=404, detail=f"Job {jid} not found")
+        await check_resource_ownership(job.get("user_email"), user_email)
         if job["status"] != "completed":
             raise HTTPException(status_code=400, detail=f"Job {jid} is not completed")
 
@@ -622,6 +637,8 @@ async def get_comparison_endpoint(comparison_id: str, request: Request):
     comparison = await get_comparison(comparison_id)
     if not comparison:
         raise HTTPException(status_code=404, detail="Comparison not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(comparison.get("user_email"), user_email)
 
     # Enrich with company names
     companies = []
@@ -645,6 +662,8 @@ async def delete_comparison_endpoint(comparison_id: str, request: Request):
     comparison = await get_comparison(comparison_id)
     if not comparison:
         raise HTTPException(status_code=404, detail="Comparison not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(comparison.get("user_email"), user_email)
 
     # Delete cached report file if it exists
     if comparison.get("report_path"):
@@ -666,13 +685,14 @@ async def comparison_chat(comparison_id: str, request: Request):
     comparison = await get_comparison(comparison_id)
     if not comparison:
         raise HTTPException(status_code=404, detail="Comparison not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(comparison.get("user_email"), user_email)
 
     body = await request.json()
     user_message = body.get("message", "").strip()
     if not user_message:
         raise HTTPException(status_code=400, detail="Empty message")
 
-    user_email = get_current_user_email(request)
     if user_email:
         _ok, _reason, _extra = await check_entitlement(user_email, "chat_query")
         if not _ok:
@@ -703,6 +723,8 @@ async def comparison_chat_history(comparison_id: str, request: Request):
     comparison = await get_comparison(comparison_id)
     if not comparison:
         raise HTTPException(status_code=404, detail="Comparison not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(comparison.get("user_email"), user_email)
 
     messages = await get_comparison_history(comparison_id)
     return JSONResponse({"messages": messages})
@@ -717,6 +739,8 @@ async def download_comparison_report(comparison_id: str, request: Request):
     comparison = await get_comparison(comparison_id)
     if not comparison:
         raise HTTPException(status_code=404, detail="Comparison not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(comparison.get("user_email"), user_email)
 
     # Check for cached report (no API call, no entitlement needed)
     report_path = comparison.get("report_path")
@@ -728,7 +752,6 @@ async def download_comparison_report(comparison_id: str, request: Request):
         )
 
     # Not cached — entitlement check before generating
-    user_email = get_current_user_email(request)
     if user_email:
         _ok, _reason, _extra = await check_entitlement(user_email, "chat_query")
         if not _ok:
