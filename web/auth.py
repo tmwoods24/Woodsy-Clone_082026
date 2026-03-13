@@ -118,10 +118,6 @@ async def check_entitlement(
     (False, "model_not_allowed")
     (False, "demo_exhausted")
     """
-    from web.config import ADMIN_EMAIL
-    if ADMIN_EMAIL and user_email.lower() == ADMIN_EMAIL.lower():
-        return True, None, None
-
     from web.database import (
         get_user,
         get_user_plan,
@@ -133,6 +129,9 @@ async def check_entitlement(
     )
 
     user = await get_user(user_email)
+    if user and user.get("access_tier") == "owner":
+        return True, None, None
+
     is_demo = user and user.get("access_tier") == "demo"
 
     # ------------------------------------------------------------------

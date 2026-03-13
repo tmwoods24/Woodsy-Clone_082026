@@ -180,6 +180,13 @@ async def init_db():
         await db.execute(
             "UPDATE jobs SET status='failed', error='Server restarted' WHERE status IN ('pending', 'processing')"
         )
+        # Ensure the owner account has owner status (idempotent)
+        from web.config import ADMIN_EMAIL
+        if ADMIN_EMAIL:
+            await db.execute(
+                "UPDATE users SET access_tier = 'owner' WHERE email = ?",
+                (ADMIN_EMAIL.lower(),),
+            )
         await db.commit()
 
 
@@ -840,7 +847,38 @@ async def get_account_summary(user_email: str) -> dict:
             user_row = await cur.fetchone()
         user_row = dict(user_row) if user_row else {}
 
-        is_demo = user_row.get("access_tier") == "demo"
+        access_tier = user_row.get("access_tier")
+        is_owner = access_tier == "owner"
+        is_demo = access_tier == "demo"
+
+        # Owner accounts: short-circuit — no subscription or usage lookup needed
+        if is_owner:
+            return {
+                "user": {
+                    "name": user_row.get("name", ""),
+                    "email": user_row.get("email", user_email),
+                    "plan": "owner",
+                    "plan_display_name": "Owner",
+                    "billing_period_start": None,
+                    "billing_period_end": None,
+                    "status": "owner",
+                },
+                "usage": {
+                    "memo_runs_used": 0,
+                    "memo_runs_limit": None,
+                    "chat_credits_used": 0,
+                    "chat_credits_limit": None,
+                    "rollover_credits": 0,
+                    "topup_credits": 0,
+                    "breakdown": {
+                        "memo_qa_credits": 0,
+                        "dealroom_credits": 0,
+                        "comparison_credits": 0,
+                    },
+                },
+                "conversation_history": [],
+                "model_usage": [],
+            }
 
         # --- Plan / subscription ---
         plan_info = {}
