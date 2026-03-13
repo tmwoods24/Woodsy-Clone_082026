@@ -178,10 +178,12 @@ async def create_extraction_job(request: Request):
 
     # Entitlement check — applies to all users (demo and paid)
     if user_email:
-        _ok, _reason = await check_entitlement(user_email, f"model:{model}")
+        _ok, _reason, _extra = await check_entitlement(user_email, f"model:{model}")
         if not _ok:
+            if _reason == "model_not_allowed":
+                return JSONResponse({"error": "model_not_allowed", "allowed_models": _extra["allowed_models"]}, status_code=403)
             raise HTTPException(status_code=403, detail=_reason)
-        _ok, _reason = await check_entitlement(user_email, "memo_run")
+        _ok, _reason, _extra = await check_entitlement(user_email, "memo_run")
         if not _ok:
             raise HTTPException(status_code=403, detail=_reason)
 
@@ -340,10 +342,12 @@ async def chat(job_id: str, request: Request):
 
     # Entitlement check — applies to all users (demo and paid)
     if user_email:
-        _ok, _reason = await check_entitlement(user_email, f"model:{model_id}")
+        _ok, _reason, _extra = await check_entitlement(user_email, f"model:{model_id}")
         if not _ok:
+            if _reason == "model_not_allowed":
+                return JSONResponse({"error": "model_not_allowed", "allowed_models": _extra["allowed_models"]}, status_code=403)
             raise HTTPException(status_code=403, detail=_reason)
-        _ok, _reason = await check_entitlement(user_email, "chat_query")
+        _ok, _reason, _extra = await check_entitlement(user_email, "chat_query")
         if not _ok:
             return JSONResponse({"error": "insufficient_credits", "credits_remaining": 0}, status_code=402)
 
@@ -652,7 +656,7 @@ async def comparison_chat(comparison_id: str, request: Request):
 
     user_email = get_current_user_email(request)
     if user_email:
-        _ok, _reason = await check_entitlement(user_email, "chat_query")
+        _ok, _reason, _extra = await check_entitlement(user_email, "chat_query")
         if not _ok:
             return JSONResponse({"error": "insufficient_credits", "credits_remaining": 0}, status_code=402)
 
@@ -708,7 +712,7 @@ async def download_comparison_report(comparison_id: str, request: Request):
     # Not cached — entitlement check before generating
     user_email = get_current_user_email(request)
     if user_email:
-        _ok, _reason = await check_entitlement(user_email, "chat_query")
+        _ok, _reason, _extra = await check_entitlement(user_email, "chat_query")
         if not _ok:
             return JSONResponse({"error": "insufficient_credits", "credits_remaining": 0}, status_code=402)
 

@@ -78,32 +78,28 @@ def is_authenticated(request: Request) -> bool:
 # Plan model-access rules (keyed by plan_id)
 # ---------------------------------------------------------------------------
 
-_PLAN_MODEL_TIERS: dict[str, set[str]] = {
-    # Pony: Haiku only
-    "plan_pony": {"haiku"},
-    # Centaur: Haiku + Sonnet
-    "plan_centaur": {"haiku", "sonnet"},
-    # Unicorn: all models
-    "plan_unicorn": {"haiku", "sonnet", "opus"},
+_PLAN_ALLOWED_MODELS: dict[str, list[str]] = {
+    "plan_pony": [
+        "claude-haiku-4-5-20251001",
+        "claude-haiku-4-5",
+        "gpt-4o-mini",
+    ],
+    "plan_centaur": [
+        "claude-haiku-4-5-20251001",
+        "claude-haiku-4-5",
+        "claude-sonnet-4-5-20250929",
+        "claude-sonnet-4-5",
+        "gpt-4o",
+        "gpt-4o-mini",
+    ],
+    # plan_unicorn: no restriction (None = all allowed)
 }
-
-
-def _model_family(model_id: str) -> str:
-    """Return 'haiku', 'sonnet', or 'opus' from any Claude model ID string."""
-    m = model_id.lower()
-    if "haiku" in m:
-        return "haiku"
-    if "opus" in m:
-        return "opus"
-    # Default to sonnet for unknown / GPT / etc. so non-Claude models
-    # are treated permissively (plan controls Claude models specifically).
-    return "sonnet"
 
 
 async def check_entitlement(
     user_email: str,
     action: str,
-) -> Tuple[bool, str | None]:
+) -> Tuple[bool, str | None, dict | None]:
     """
     Check whether *user_email* is allowed to perform *action*.
 
@@ -122,6 +118,10 @@ async def check_entitlement(
     (False, "model_not_allowed")
     (False, "demo_exhausted")
     """
+    from web.config import ADMIN_EMAIL
+    if ADMIN_EMAIL and user_email.lower() == ADMIN_EMAIL.lower():
+        return True, None, None
+
     from web.database import (
         get_user,
         get_user_plan,
@@ -146,50 +146,48 @@ async def check_entitlement(
         memo_limit = usage.get("memo_limit") or 1
         credit_limit = usage.get("credit_limit") or 20
 
-        # Demo users can use any model family
+        # Demo users can use any model
         if action.startswith("model:"):
-            return True, None
+            return True, None, None
 
         if action == "memo_run":
             if usage["memo_runs_used"] >= memo_limit:
-                return False, "demo_exhausted"
+                return False, "demo_exhausted", None
             await increment_usage_field(usage["id"], "memo_runs_used")
-            return True, None
+            return True, None, None
 
         if action == "chat_query":
             if credit_limit - usage["chat_credits_used"] <= 0:
-                return False, "demo_exhausted"
-            return True, None  # actual deduction happens after API call
+                return False, "demo_exhausted", None
+            return True, None, None  # actual deduction happens after API call
 
-        return True, None
+        return True, None, None
 
     # ------------------------------------------------------------------
     # Paid plan path
     # ------------------------------------------------------------------
     plan = await get_user_plan(user_email)
     if not plan:
-        return False, "no_active_subscription"
+        return False, "no_active_subscription", None
 
     usage = await get_user_usage(user_email)
     if not usage:
-        return False, "no_active_subscription"
+        return False, "no_active_subscription", None
 
     plan_id = plan["id"]
 
     if action.startswith("model:"):
         model_id = action[len("model:"):]
-        allowed_families = _PLAN_MODEL_TIERS.get(plan_id)
-        if allowed_families is not None:
-            family = _model_family(model_id)
-            if family not in allowed_families:
-                return False, "model_not_allowed"
-        return True, None
+        allowed = _PLAN_ALLOWED_MODELS.get(plan_id)  # None = no restriction (Unicorn)
+        if allowed is not None and model_id not in allowed:
+            return False, "model_not_allowed", {"allowed_models": allowed}
+        return True, None, None
 
     if action == "memo_run":
         if usage["memo_runs_used"] >= plan["memo_limit"]:
-            return False, "memo_limit_reached"
+            return False, "memo_limit_reached", None
         await increment_memo_usage(user_email)
-        return True, None
+        return True, None, None
 
     if action == "chat_query":
         credit_limit = plan["credit_limit"]
@@ -197,7 +195,7 @@ async def check_entitlement(
         rollover = usage.get("rollover_credits") or 0
         top_up = usage.get("top_up_credits") or 0
         if credit_limit + rollover + top_up - credits_used <= 0:
-            return False, "credit_limit_reached"
-        return True, None  # actual deduction happens after API call
+            return False, "credit_limit_reached", None
+        return True, None, None  # actual deduction happens after API call
 
-    return True, None
+    return True, None, None

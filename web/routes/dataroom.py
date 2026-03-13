@@ -182,9 +182,13 @@ async def api_dataroom_chat(request: Request, dataroom_id: str):
 
     user_email = get_current_user_email(request)
     if user_email:
-        _ok, _reason = await check_entitlement(user_email, "chat_query")
+        _ok, _reason, _extra = await check_entitlement(user_email, f"model:{model_id}")
         if not _ok:
-            from fastapi.responses import JSONResponse
+            if _reason == "model_not_allowed":
+                return JSONResponse({"error": "model_not_allowed", "allowed_models": _extra["allowed_models"]}, status_code=403)
+            raise HTTPException(status_code=403, detail=_reason)
+        _ok, _reason, _extra = await check_entitlement(user_email, "chat_query")
+        if not _ok:
             return JSONResponse({"error": "insufficient_credits", "credits_remaining": 0}, status_code=402)
 
     # Persist the user turn before streaming so it appears in history immediately
