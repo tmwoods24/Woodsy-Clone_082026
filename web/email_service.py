@@ -14,7 +14,7 @@ import base64
 from pathlib import Path
 from typing import List, Optional
 
-from openai import OpenAI
+import anthropic
 
 try:
     import resend
@@ -48,28 +48,28 @@ MEMO DATA:
 {memo_json}"""
 
 
-def generate_email_summary(memo_json: str, model: str = "gpt-4o-mini") -> str:
+def generate_email_summary(memo_json: str, model: str = "claude-sonnet-4-6") -> str:
     """
     Generate an HTML email summary of an investment memo using an LLM.
 
     Args:
         memo_json: JSON string of the InvestmentMemo
-        model: OpenAI model to use
+        model: Anthropic model to use
 
     Returns:
         HTML string for the email body
     """
-    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+    client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
 
-    response = client.chat.completions.create(
+    response = client.messages.create(
         model=model,
+        max_tokens=1024,
         messages=[
             {"role": "user", "content": EMAIL_SUMMARY_PROMPT.format(memo_json=memo_json)}
         ],
-        temperature=0.3,
     )
 
-    summary_text = response.choices[0].message.content
+    summary_text = response.content[0].text
 
     # Wrap in a minimal HTML template if the LLM didn't produce full HTML
     if "<html" not in summary_text.lower():
@@ -116,7 +116,7 @@ def send_memo_email(
 
     resend.api_key = api_key
 
-    # Generate the email body (always uses gpt-4o-mini — cheap and sufficient for summaries)
+    # Generate the email body using Claude Sonnet
     summary_body = generate_email_summary(memo_json)
 
     html_body = f"""<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 14px; line-height: 1.6; color: #333;">
