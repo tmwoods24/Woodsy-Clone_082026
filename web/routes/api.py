@@ -1009,6 +1009,9 @@ async def stripe_webhook(request: Request):
                 # Checkout Session — use attribute access to avoid KeyError.
                 try:
                     subscription = stripe.Subscription.retrieve(stripe_sub_id)
+                    print(f"[debug] subscription type: {type(subscription)}")
+                    print(f"[debug] subscription keys: {list(subscription.keys()) if hasattr(subscription, 'keys') else dir(subscription)}")
+                    print(f"[debug] subscription dict: {dict(subscription)}")
                     period_start = subscription.current_period_start
                     period_end = subscription.current_period_end
                     _wl.info(f"[webhook] retrieved subscription {stripe_sub_id}: period={period_start}→{period_end}")
