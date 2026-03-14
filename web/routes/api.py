@@ -17,7 +17,7 @@ from web.config import (
     STRIPE_PRICE_PONY, STRIPE_PRICE_CENTAUR, STRIPE_PRICE_UNICORN,
     STRIPE_PRICE_TOPUP_50, STRIPE_PRICE_TOPUP_100, STRIPE_PRICE_TOPUP_150,
     STRIPE_PRICE_TOPUP_200, STRIPE_PRICE_TOPUP_300, STRIPE_PRICE_TOPUP_400,
-    FRONTEND_URL,
+    FRONTEND_URL, API_URL,
 )
 from web.config import CHROMA_DB_DIR
 from web.database import (
@@ -575,7 +575,7 @@ async def request_access(request: Request):
                 "subject": "User is Requesting Full Access",
                 "html": f"""<p><strong>{user.get('name') or 'No name'}</strong> ({email}) has used their free demo and is requesting full access.</p>
 <p>To upgrade them, run:</p>
-<pre>curl -X POST https://api.woodsy-ai.com/api/admin/upgrade \\
+<pre>curl -X POST {API_URL}/api/admin/upgrade \\
   -H "Authorization: YOUR_SECRET_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{{"email": "{email}"}}'</pre>""",

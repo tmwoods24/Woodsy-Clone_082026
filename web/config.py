@@ -46,6 +46,7 @@ STRIPE_PRICE_TOPUP_200 = os.getenv("STRIPE_PRICE_TOPUP_200", "")
 STRIPE_PRICE_TOPUP_300 = os.getenv("STRIPE_PRICE_TOPUP_300", "")
 STRIPE_PRICE_TOPUP_400 = os.getenv("STRIPE_PRICE_TOPUP_400", "")
 FRONTEND_URL = os.getenv("FRONTEND_URL", "https://woodsy-ai.com")
+API_URL = os.getenv("API_URL", "https://api.woodsy-ai.com")
 
 # Jobs
 MAX_CONCURRENT_JOBS = 2
