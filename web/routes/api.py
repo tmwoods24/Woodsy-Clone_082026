@@ -865,7 +865,8 @@ async def create_checkout_session(request: Request):
             payment_method_types=["card"],
             line_items=[{"price": price_id, "quantity": 1}],
             customer_email=user_email,
-            client_reference_id=plan_id,
+            client_reference_id=user_email,
+            metadata={"user_email": user_email, "plan_id": plan_id},
             success_url=f"{FRONTEND_URL}/?checkout=success",
             cancel_url=f"{FRONTEND_URL}/?checkout=cancelled",
         )
@@ -956,9 +957,20 @@ async def stripe_webhook(request: Request):
     data = event["data"]["object"]
 
     if etype == "checkout.session.completed":
-        user_email = data.get("customer_email") or data.get("customer_details", {}).get("email")
+        import logging as _wh_log
+        _wl = _wh_log.getLogger("uvicorn.error")
+
         metadata = data.get("metadata") or {}
         stripe_session_id = data.get("id")
+
+        # Resolve user email: prefer metadata (most reliable), fall back to
+        # Stripe-populated customer fields.
+        user_email = (
+            metadata.get("user_email")
+            or data.get("customer_email")
+            or (data.get("customer_details") or {}).get("email")
+        )
+        _wl.info(f"[webhook] checkout.session.completed session={stripe_session_id} user_email={user_email!r} metadata={metadata}")
 
         if metadata.get("credits") and user_email:
             # Top-up payment — grant credits with 6-month expiry
@@ -974,19 +986,31 @@ async def stripe_webhook(request: Request):
                 expiry_date=expiry_date,
                 stripe_session_id=stripe_session_id,
             )
+            _wl.info(f"[webhook] top-up applied: user={user_email!r} credits={credits}")
         else:
-            # Subscription activated — link plan to user
-            plan_id = data.get("client_reference_id")
+            # Subscription activated — link plan to user.
+            # plan_id comes from metadata (new sessions) or client_reference_id
+            # (legacy sessions where it was set to plan_id directly).
+            plan_id = metadata.get("plan_id") or data.get("client_reference_id")
             stripe_sub_id = data.get("subscription")
             stripe_customer_id = data.get("customer")
 
-            if user_email and plan_id and stripe_sub_id:
+            _wl.info(f"[webhook] subscription: user={user_email!r} plan_id={plan_id!r} stripe_sub_id={stripe_sub_id!r}")
+
+            if not user_email:
+                _wl.error(f"[webhook] Cannot activate subscription — no user email found in session {stripe_session_id}")
+            elif not plan_id:
+                _wl.error(f"[webhook] Cannot activate subscription — no plan_id for user={user_email!r} session={stripe_session_id}")
+            elif not stripe_sub_id:
+                _wl.error(f"[webhook] Cannot activate subscription — no stripe_sub_id for user={user_email!r} session={stripe_session_id}")
+            else:
                 # Fetch subscription to get period dates
                 try:
                     sub = stripe.Subscription.retrieve(stripe_sub_id)
                     period_start = sub["current_period_start"]
                     period_end = sub["current_period_end"]
-                except Exception:
+                except Exception as _e:
+                    _wl.error(f"[webhook] Failed to retrieve subscription {stripe_sub_id}: {_e}")
                     period_start = period_end = None
 
                 await create_or_update_subscription(
@@ -997,6 +1021,15 @@ async def stripe_webhook(request: Request):
                     period_end=period_end,
                     stripe_sub_id=stripe_sub_id,
                     stripe_customer_id=stripe_customer_id,
+                )
+
+                # Promote user off demo/none tier and initialise a fresh usage row
+                await update_user_tier(user_email, "full")
+                await reset_period_usage(user_email, period_start)
+
+                _wl.info(
+                    f"[webhook] subscription activated: user={user_email!r} plan={plan_id!r} "
+                    f"period={period_start}→{period_end} sub={stripe_sub_id}"
                 )
 
     elif etype == "invoice.paid":
