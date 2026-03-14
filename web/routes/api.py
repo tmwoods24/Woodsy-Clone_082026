@@ -1004,11 +1004,14 @@ async def stripe_webhook(request: Request):
             elif not stripe_sub_id:
                 _wl.error(f"[webhook] Cannot activate subscription — no stripe_sub_id for user={user_email!r} session={stripe_session_id}")
             else:
-                # Fetch subscription to get period dates
+                # Fetch the Subscription object to get billing period dates.
+                # These fields live on stripe.Subscription, NOT on the
+                # Checkout Session — use attribute access to avoid KeyError.
                 try:
-                    sub = stripe.Subscription.retrieve(stripe_sub_id)
-                    period_start = sub["current_period_start"]
-                    period_end = sub["current_period_end"]
+                    subscription = stripe.Subscription.retrieve(stripe_sub_id)
+                    period_start = subscription.current_period_start
+                    period_end = subscription.current_period_end
+                    _wl.info(f"[webhook] retrieved subscription {stripe_sub_id}: period={period_start}→{period_end}")
                 except Exception as _e:
                     _wl.error(f"[webhook] Failed to retrieve subscription {stripe_sub_id}: {_e}")
                     period_start = period_end = None
@@ -1023,9 +1026,15 @@ async def stripe_webhook(request: Request):
                     stripe_customer_id=stripe_customer_id,
                 )
 
-                # Promote user off demo/none tier and initialise a fresh usage row
+                # Promote user off demo/none tier and initialise a fresh usage row.
+                # Only reset the period usage row if we have a valid period_start;
+                # if Stripe didn't return dates the subscription row is still created
+                # and invoice.paid will set up the usage row on first renewal.
                 await update_user_tier(user_email, "full")
-                await reset_period_usage(user_email, period_start)
+                if period_start is not None:
+                    await reset_period_usage(user_email, period_start)
+                else:
+                    _wl.warning(f"[webhook] period_start is None for user={user_email!r} — usage row not initialised, will be created on invoice.paid")
 
                 _wl.info(
                     f"[webhook] subscription activated: user={user_email!r} plan={plan_id!r} "
