@@ -1008,12 +1008,13 @@ async def stripe_webhook(request: Request):
                 # These fields live on stripe.Subscription, NOT on the
                 # Checkout Session — use attribute access to avoid KeyError.
                 try:
+                    from datetime import datetime as _datetime, timezone as _tz
                     subscription = stripe.Subscription.retrieve(stripe_sub_id)
-                    print(f"[debug] subscription type: {type(subscription)}")
-                    print(f"[debug] subscription keys: {list(subscription.keys()) if hasattr(subscription, 'keys') else dir(subscription)}")
-                    print(f"[debug] subscription dict: {dict(subscription)}")
-                    period_start = subscription.current_period_start
-                    period_end = subscription.current_period_end
+                    # In Stripe API 2026-02-25.clover, period dates moved from the
+                    # top-level Subscription to each subscription item.
+                    item = subscription['items']['data'][0]
+                    period_start = _datetime.fromtimestamp(item['current_period_start'], tz=_tz.utc).isoformat()
+                    period_end = _datetime.fromtimestamp(item['current_period_end'], tz=_tz.utc).isoformat()
                     _wl.info(f"[webhook] retrieved subscription {stripe_sub_id}: period={period_start}→{period_end}")
                 except Exception as _e:
                     _wl.error(f"[webhook] Failed to retrieve subscription {stripe_sub_id}: {_e}")
@@ -1050,14 +1051,17 @@ async def stripe_webhook(request: Request):
         if stripe_sub_id:
             sub_row = await get_subscription_by_stripe_id(stripe_sub_id)
             if sub_row:
-                from datetime import datetime as _dt
+                from datetime import datetime as _dt, timezone as _tz
 
                 user_email = sub_row["user_email"]
                 plan_id = sub_row["plan_id"]
 
-                # Period dates come straight from the invoice object (Unix timestamps)
-                period_start = data.get("period_start")
-                period_end = data.get("period_end")
+                # Period dates are Unix timestamps on the invoice object — convert to ISO strings.
+                # In Stripe API 2026-02-25.clover these remain on the invoice directly.
+                _ps = data.get("period_start")
+                _pe = data.get("period_end")
+                period_start = _dt.fromtimestamp(_ps, tz=_tz.utc).isoformat() if _ps else None
+                period_end = _dt.fromtimestamp(_pe, tz=_tz.utc).isoformat() if _pe else None
 
                 # Read the CURRENT (expiring) usage before we create the new row,
                 # so we can calculate how many subscription credits went unused.
