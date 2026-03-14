@@ -833,16 +833,31 @@ async def upgrade_user(request: Request):
 @router.post("/subscribe")
 async def create_checkout_session(request: Request):
     """Create a Stripe Checkout session for the selected plan."""
+    import logging as _logging
+    _log = _logging.getLogger("uvicorn.error")
+
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Not authenticated")
 
     body = await request.json()
     plan_id = (body.get("plan_id") or "").strip()
     price_id = _PRICE_MAP.get(plan_id)
+
+    _log.info(f"[subscribe] plan_id={plan_id!r} price_id={price_id!r}")
+
     if not price_id:
-        raise HTTPException(status_code=400, detail=f"Unknown plan_id: {plan_id}")
+        _log.error(f"[subscribe] Unknown plan_id={plan_id!r}. _PRICE_MAP keys: {list(_PRICE_MAP)}")
+        raise HTTPException(status_code=400, detail=f"Unknown plan_id: {plan_id!r}. Valid options: {list(_PRICE_MAP)}")
+
+    if not price_id.startswith("price_"):
+        _log.error(f"[subscribe] price_id {price_id!r} does not look like a valid Stripe price ID")
+        return JSONResponse(
+            {"error": f"Stripe price ID for {plan_id!r} is misconfigured (got {price_id!r}). Check Railway env vars."},
+            status_code=500,
+        )
 
     user_email = get_current_user_email(request)
+    _log.info(f"[subscribe] user_email={user_email!r} success_url={FRONTEND_URL}/?checkout=success")
 
     try:
         session = stripe.checkout.Session.create(
@@ -854,8 +869,13 @@ async def create_checkout_session(request: Request):
             success_url=f"{FRONTEND_URL}/?checkout=success",
             cancel_url=f"{FRONTEND_URL}/?checkout=cancelled",
         )
+        _log.info(f"[subscribe] Checkout session created: {session.id}")
     except stripe.StripeError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        _log.error(f"[subscribe] Stripe error for user={user_email!r} plan={plan_id!r} price={price_id!r}: {e}")
+        return JSONResponse({"error": str(e)}, status_code=502)
+    except Exception as e:
+        _log.error(f"[subscribe] Unexpected error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
     return JSONResponse({"checkout_url": session.url})
 
@@ -863,6 +883,9 @@ async def create_checkout_session(request: Request):
 @router.post("/topup")
 async def create_topup_session(request: Request):
     """Create a Stripe Checkout session for a one-time credit top-up."""
+    import logging as _logging
+    _log = _logging.getLogger("uvicorn.error")
+
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Not authenticated")
 
@@ -870,14 +893,30 @@ async def create_topup_session(request: Request):
     credits = body.get("credits")
     amount_cents = body.get("amount_cents")
 
+    _log.info(f"[topup] credits={credits!r} amount_cents={amount_cents!r}")
+
     # Validate against known tiers to prevent price tampering
     tier = _TOPUP_TIERS.get(credits)
     if not tier or tier[0] != amount_cents:
+        _log.error(f"[topup] Invalid tier: credits={credits!r} amount_cents={amount_cents!r}. Known tiers: {list(_TOPUP_TIERS)}")
         raise HTTPException(status_code=400, detail="Invalid top-up tier")
 
     expected_cents, price_id = tier
+    _log.info(f"[topup] price_id={price_id!r}")
+
     if not price_id:
-        raise HTTPException(status_code=503, detail="Top-up not configured for this tier")
+        _log.error(f"[topup] price_id is empty for credits={credits!r}. Check Railway env vars (STRIPE_PRICE_TOPUP_{credits}).")
+        return JSONResponse(
+            {"error": f"Stripe price ID for {credits}-credit top-up is not configured. Check STRIPE_PRICE_TOPUP_{credits} env var."},
+            status_code=503,
+        )
+
+    if not price_id.startswith("price_"):
+        _log.error(f"[topup] price_id {price_id!r} does not look like a valid Stripe price ID")
+        return JSONResponse(
+            {"error": f"Stripe price ID for {credits}-credit top-up is misconfigured (got {price_id!r})."},
+            status_code=500,
+        )
 
     user_email = get_current_user_email(request)
 
@@ -891,8 +930,13 @@ async def create_topup_session(request: Request):
             success_url=f"{FRONTEND_URL}/account?topup=success",
             cancel_url=f"{FRONTEND_URL}/account?topup=cancelled",
         )
+        _log.info(f"[topup] Checkout session created: {session.id}")
     except stripe.StripeError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        _log.error(f"[topup] Stripe error for user={user_email!r} credits={credits!r} price={price_id!r}: {e}")
+        return JSONResponse({"error": str(e)}, status_code=502)
+    except Exception as e:
+        _log.error(f"[topup] Unexpected error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
     return JSONResponse({"checkout_url": session.url})
 
