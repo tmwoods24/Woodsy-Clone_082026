@@ -975,16 +975,27 @@ async def get_account_summary(user_email: str) -> dict:
             memo_runs_limit = plan_info.get("memo_limit", 0)
             chat_credits_limit = plan_info.get("credit_limit", 0)
 
-        # --- Token usage for last 30 days ---
-        async with db.execute(
-            """SELECT context_type, context_id, model,
-                      input_tokens, output_tokens, created_at
-               FROM token_usage
-               WHERE user_email = ?
-                 AND created_at >= datetime('now', '-30 days')
-               ORDER BY created_at DESC""",
-            (user_email,),
-        ) as cur:
+        # --- Token usage scoped to current billing period ---
+        # Paid users: filter from billing_period_start (current period only).
+        # Demo/owner: fall back to last 30 days (no billing period concept).
+        if billing_period_start:
+            token_query = """SELECT context_type, context_id, model,
+                                    input_tokens, output_tokens, created_at
+                             FROM token_usage
+                             WHERE user_email = ?
+                               AND created_at >= datetime(?)
+                             ORDER BY created_at DESC"""
+            token_params = (user_email, billing_period_start)
+        else:
+            token_query = """SELECT context_type, context_id, model,
+                                    input_tokens, output_tokens, created_at
+                             FROM token_usage
+                             WHERE user_email = ?
+                               AND created_at >= datetime('now', '-30 days')
+                             ORDER BY created_at DESC"""
+            token_params = (user_email,)
+
+        async with db.execute(token_query, token_params) as cur:
             token_rows = [dict(r) for r in await cur.fetchall()]
 
         # --- Credit breakdown by context_type ---
@@ -1137,6 +1148,117 @@ async def get_account_summary(user_email: str) -> dict:
         "conversation_history": conversation_history,
         "model_usage": model_usage,
     }
+
+
+async def get_billing_periods(user_email: str) -> list[dict]:
+    """
+    Return all billing periods for a user, newest first.
+
+    Each entry has:
+      period_start  — ISO string matching usage.period_start
+      period_end    — ISO string (from subscriptions for current period;
+                      inferred as the next period's start for older ones)
+      label         — human-readable e.g. "Feb 2026"
+      is_current    — True for the active period
+    """
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+
+        # Fetch current period end from subscriptions
+        async with db.execute(
+            """SELECT current_period_start, current_period_end
+               FROM subscriptions
+               WHERE user_email = ? AND status IN ('active', 'past_due')
+               ORDER BY created_at DESC LIMIT 1""",
+            (user_email,),
+        ) as cur:
+            sub = await cur.fetchone()
+        current_period_start = sub["current_period_start"] if sub else None
+        current_period_end = sub["current_period_end"] if sub else None
+
+        # All non-demo usage rows ordered oldest→newest so we can infer end dates
+        async with db.execute(
+            """SELECT period_start FROM usage
+               WHERE user_email = ? AND period_start != 'demo'
+               ORDER BY period_start ASC""",
+            (user_email,),
+        ) as cur:
+            rows = [r["period_start"] for r in await cur.fetchall()]
+
+    if not rows:
+        return []
+
+    periods = []
+    for i, ps in enumerate(rows):
+        is_current = ps == current_period_start
+        # period_end: use subscription value for current, next row's start for past
+        if is_current:
+            pe = current_period_end
+        elif i + 1 < len(rows):
+            pe = rows[i + 1]
+        else:
+            pe = current_period_end  # fallback if subscription data is missing
+
+        # Build a friendly label from the period_start date
+        try:
+            from datetime import datetime as _dt
+            dt = _dt.fromisoformat(ps.replace("Z", "+00:00"))
+            label = dt.strftime("%b %Y")
+        except Exception:
+            label = ps[:7]  # e.g. "2026-02"
+
+        periods.append({
+            "period_start": ps,
+            "period_end": pe,
+            "label": label,
+            "is_current": is_current,
+        })
+
+    # Return newest first
+    periods.reverse()
+    return periods
+
+
+async def get_model_usage_for_period(
+    user_email: str,
+    period_start: str,
+    period_end: str | None = None,
+) -> list[dict]:
+    """
+    Return per-model credit usage aggregated from token_usage for a specific
+    billing period.  period_end is exclusive upper bound; omit for open-ended.
+    """
+    from web.auth import calculate_credits
+
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+
+        if period_end:
+            query = """SELECT model, input_tokens, output_tokens
+                       FROM token_usage
+                       WHERE user_email = ?
+                         AND created_at >= datetime(?)
+                         AND created_at < datetime(?)"""
+            params = (user_email, period_start, period_end)
+        else:
+            query = """SELECT model, input_tokens, output_tokens
+                       FROM token_usage
+                       WHERE user_email = ?
+                         AND created_at >= datetime(?)"""
+            params = (user_email, period_start)
+
+        async with db.execute(query, params) as cur:
+            rows = [dict(r) for r in await cur.fetchall()]
+
+    agg: dict[str, dict] = {}
+    for r in rows:
+        m = r["model"] or "unknown"
+        if m not in agg:
+            agg[m] = {"model": m, "credits_used": 0, "call_count": 0}
+        agg[m]["credits_used"] += calculate_credits(m, r["input_tokens"], r["output_tokens"])
+        agg[m]["call_count"] += 1
+
+    return sorted(agg.values(), key=lambda x: x["credits_used"], reverse=True)
 
 
 # Sync versions for use in background threads

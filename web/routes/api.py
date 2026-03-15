@@ -32,6 +32,7 @@ from web.database import (
     cancel_subscription_by_stripe_id, reset_period_usage,
     get_subscription_by_stripe_id,
     create_demo_usage, apply_topup_credits, log_topup_transaction,
+    get_billing_periods, get_model_usage_for_period,
 )
 
 stripe.api_key = STRIPE_SECRET_KEY
@@ -1169,3 +1170,25 @@ async def account_summary(request: Request):
     user_email = get_current_user_email(request)
     data = await get_account_summary(user_email)
     return JSONResponse(data)
+
+
+@router.get("/account/billing-periods")
+async def billing_periods(request: Request):
+    """Return all billing periods for the current user, newest first."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    user_email = get_current_user_email(request)
+    periods = await get_billing_periods(user_email)
+    return JSONResponse({"periods": periods})
+
+
+@router.get("/account/model-usage")
+async def model_usage_for_period(request: Request, period_start: str, period_end: str = None):
+    """Return per-model credit usage for a specific billing period."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    user_email = get_current_user_email(request)
+    usage = await get_model_usage_for_period(user_email, period_start, period_end)
+    return JSONResponse({"model_usage": usage})
