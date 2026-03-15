@@ -185,6 +185,7 @@ async def init_db():
             ("memo_limit INTEGER", "usage"),
             ("credit_limit INTEGER", "usage"),
             ("top_up_expiry TEXT", "usage"),
+            ("cancel_at TEXT", "subscriptions"),
         ]:
             try:
                 await db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
@@ -733,8 +734,32 @@ async def update_subscription_period(user_email: str, period_start: str, period_
 async def cancel_subscription_by_stripe_id(stripe_sub_id: str):
     async with aiosqlite.connect(str(DB_PATH)) as db:
         await db.execute(
-            "UPDATE subscriptions SET status = 'cancelled' WHERE stripe_subscription_id = ?",
+            "UPDATE subscriptions SET status = 'cancelled', cancel_at = NULL WHERE stripe_subscription_id = ?",
             (stripe_sub_id,),
+        )
+        await db.commit()
+
+
+async def set_subscription_pending_cancellation(user_email: str, cancel_at: str):
+    """Mark a subscription as pending cancellation — access continues until cancel_at."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            """UPDATE subscriptions
+               SET status = 'pending_cancellation', cancel_at = ?
+               WHERE user_email = ? AND status = 'active'""",
+            (cancel_at, user_email),
+        )
+        await db.commit()
+
+
+async def resume_subscription(user_email: str):
+    """Undo a pending cancellation — restore status to active and clear cancel_at."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            """UPDATE subscriptions
+               SET status = 'active', cancel_at = NULL
+               WHERE user_email = ? AND status = 'pending_cancellation'""",
+            (user_email,),
         )
         await db.commit()
 
@@ -922,10 +947,11 @@ async def get_account_summary(user_email: str) -> dict:
             async with db.execute(
                 """SELECT p.id AS plan_id, p.name AS plan_name,
                           p.memo_limit, p.credit_limit,
-                          s.status, s.current_period_start, s.current_period_end
+                          s.status, s.current_period_start, s.current_period_end,
+                          s.cancel_at
                    FROM subscriptions s
                    JOIN plans p ON s.plan_id = p.id
-                   WHERE s.user_email = ? AND s.status IN ('active', 'past_due', 'cancelled')
+                   WHERE s.user_email = ? AND s.status IN ('active', 'past_due', 'cancelled', 'pending_cancellation')
                    ORDER BY s.created_at DESC LIMIT 1""",
                 (user_email,),
             ) as cur:
@@ -1133,6 +1159,7 @@ async def get_account_summary(user_email: str) -> dict:
             "billing_period_start": billing_period_start,
             "billing_period_end": billing_period_end,
             "status": sub_status,
+            "cancel_at": plan_info.get("cancel_at") if plan_info else None,
         },
         "usage": {
             "memo_runs_used": memo_runs_used,

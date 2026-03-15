@@ -33,6 +33,7 @@ from web.database import (
     get_subscription_by_stripe_id,
     create_demo_usage, apply_topup_credits, log_topup_transaction,
     get_billing_periods, get_model_usage_for_period,
+    set_subscription_pending_cancellation, resume_subscription,
 )
 
 stripe.api_key = STRIPE_SECRET_KEY
@@ -1192,3 +1193,71 @@ async def model_usage_for_period(request: Request, period_start: str, period_end
     user_email = get_current_user_email(request)
     usage = await get_model_usage_for_period(user_email, period_start, period_end)
     return JSONResponse({"model_usage": usage})
+
+
+@router.post("/cancel-subscription")
+async def cancel_subscription(request: Request):
+    """
+    Schedule cancellation of the user's subscription at the end of the current
+    billing period.  Access continues until cancel_at; no refund is issued.
+    """
+    import logging as _logging
+    _log = _logging.getLogger("uvicorn.error")
+
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    user_email = get_current_user_email(request)
+    plan = await get_user_plan(user_email)
+    if not plan:
+        raise HTTPException(status_code=404, detail="No active subscription found")
+
+    stripe_sub_id = plan.get("stripe_subscription_id")
+    if not stripe_sub_id:
+        raise HTTPException(status_code=404, detail="No Stripe subscription ID on record")
+
+    try:
+        sub = stripe.Subscription.modify(stripe_sub_id, cancel_at_period_end=True)
+        # cancel_at is the Unix timestamp when Stripe will actually cancel
+        cancel_at_ts = sub.get("cancel_at") or sub.get("current_period_end")
+        from datetime import datetime as _dt, timezone as _tz
+        cancel_at = _dt.fromtimestamp(cancel_at_ts, tz=_tz.utc).isoformat()
+        _log.info(f"[cancel] scheduled cancellation for user={user_email!r} at {cancel_at}")
+    except stripe.StripeError as e:
+        _log.error(f"[cancel] Stripe error for user={user_email!r}: {e}")
+        return JSONResponse({"error": str(e)}, status_code=502)
+
+    await set_subscription_pending_cancellation(user_email, cancel_at)
+    return JSONResponse({"status": "pending_cancellation", "cancel_at": cancel_at})
+
+
+@router.post("/resume-subscription")
+async def resume_subscription_endpoint(request: Request):
+    """
+    Undo a scheduled cancellation — re-enable auto-renewal on the Stripe
+    subscription and restore the local status to active.
+    """
+    import logging as _logging
+    _log = _logging.getLogger("uvicorn.error")
+
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    user_email = get_current_user_email(request)
+    plan = await get_user_plan(user_email)
+    if not plan:
+        raise HTTPException(status_code=404, detail="No active subscription found")
+
+    stripe_sub_id = plan.get("stripe_subscription_id")
+    if not stripe_sub_id:
+        raise HTTPException(status_code=404, detail="No Stripe subscription ID on record")
+
+    try:
+        stripe.Subscription.modify(stripe_sub_id, cancel_at_period_end=False)
+        _log.info(f"[resume] resumed subscription for user={user_email!r}")
+    except stripe.StripeError as e:
+        _log.error(f"[resume] Stripe error for user={user_email!r}: {e}")
+        return JSONResponse({"error": str(e)}, status_code=502)
+
+    await resume_subscription(user_email)
+    return JSONResponse({"status": "active"})
