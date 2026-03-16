@@ -4,7 +4,7 @@ import uuid
 import aiosqlite
 import sqlite3
 from datetime import datetime
-from web.config import DB_PATH, DEMO_INVITE_CODE
+from web.config import DB_PATH
 
 CREATE_JOBS_TABLE = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -42,6 +42,16 @@ CREATE TABLE IF NOT EXISTS invite_codes (
     code TEXT PRIMARY KEY,
     created_at TEXT DEFAULT (datetime('now')),
     used_by TEXT,
+    used_at TEXT
+)
+"""
+
+CREATE_DEMO_INVITES_TABLE = """
+CREATE TABLE IF NOT EXISTS demo_invites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    code TEXT NOT NULL UNIQUE,
+    created_at TEXT DEFAULT (datetime('now')),
     used_at TEXT
 )
 """
@@ -178,6 +188,7 @@ async def init_db():
             SEED_PLANS,
         )
         await db.execute(CREATE_TOPUP_LOG_TABLE)
+        await db.execute(CREATE_DEMO_INVITES_TABLE)
         # Migrations for existing DBs
         for col, table in [
             ("last_login TEXT", "users"),
@@ -269,12 +280,46 @@ async def create_invite_code() -> str:
     return code
 
 
-async def use_invite_code(code: str, email: str) -> bool:
-    # Static demo invite code
-    if DEMO_INVITE_CODE and code.strip().upper() == DEMO_INVITE_CODE.upper():
-        return True
+async def create_demo_invite(email: str) -> str:
+    """Generate a single-use demo invite code tied to a specific email address."""
+    email = email.strip().lower()
+    code = secrets.token_urlsafe(12)
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "INSERT INTO demo_invites (email, code) VALUES (?, ?)",
+            (email, code),
+        )
+        await db.commit()
+    return code
 
-    # One-time DB-based invite codes still work as a fallback
+
+async def use_invite_code(code: str, email: str) -> str | None:
+    """Validate and consume an invite code.
+
+    Returns:
+        "demo"     — valid demo invite (email-scoped, single-use)
+        "standard" — valid general invite code
+        None       — invalid or already used
+    """
+    # Check email-scoped demo invites first
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM demo_invites WHERE code = ? AND used_at IS NULL",
+            (code,),
+        ) as cursor:
+            demo_row = await cursor.fetchone()
+        if demo_row:
+            if demo_row["email"] != email.strip().lower():
+                return None  # code exists but belongs to a different email
+            await db.execute(
+                "UPDATE demo_invites SET used_at = datetime('now') WHERE code = ?",
+                (code,),
+            )
+            await db.commit()
+            return "demo"
+
+    # Fall back to general one-time invite codes
     async with aiosqlite.connect(str(DB_PATH)) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
@@ -282,13 +327,13 @@ async def use_invite_code(code: str, email: str) -> bool:
         ) as cursor:
             row = await cursor.fetchone()
         if not row:
-            return False
+            return None
         await db.execute(
             "UPDATE invite_codes SET used_by = ?, used_at = datetime('now') WHERE code = ?",
             (email, code),
         )
         await db.commit()
-        return True
+        return "standard"
 
 
 async def create_job(job_id, company_name, model, files_uploaded, dataroom_path, output_dir, user_email=None):

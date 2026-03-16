@@ -1,23 +1,25 @@
-"""Generate invite codes for new users.
+"""Generate a demo invite code tied to a specific email address.
 
 Usage:
-    python generate_invite.py          # generate 1 code
-    python generate_invite.py 5        # generate 5 codes
+    python generate_invite.py user@example.com
 """
 
 import sys
 import asyncio
-from web.database import init_db, create_invite_code
+from web.database import init_db, create_demo_invite
 
 
 async def main():
-    count = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+    if len(sys.argv) != 2:
+        print("Usage: python generate_invite.py <email>")
+        sys.exit(1)
+
+    email = sys.argv[1].strip().lower()
     await init_db()
-    print(f"Generating {count} invite code(s):\n")
-    for _ in range(count):
-        code = await create_invite_code()
-        print(f"  {code}")
-    print("\nShare these with users to let them sign up.")
+    code = await create_demo_invite(email)
+    print(f"\nDemo invite generated for {email}")
+    print(f"Code: {code}\n")
+    print("Send this code to the user. It is single-use and only valid for their email address.")
 
 
 if __name__ == "__main__":

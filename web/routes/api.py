@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 
 from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email, check_entitlement, check_resource_ownership
 from web.config import (
-    ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, DEMO_INVITE_CODE,
+    ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY,
     ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR, MAX_UPLOAD_SIZE_MB,
     STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
     STRIPE_PRICE_PONY, STRIPE_PRICE_CENTAUR, STRIPE_PRICE_UNICORN,
@@ -31,7 +31,7 @@ from web.database import (
     create_or_update_subscription, update_subscription_period,
     cancel_subscription_by_stripe_id, reset_period_usage,
     get_subscription_by_stripe_id,
-    create_demo_usage, apply_topup_credits, log_topup_transaction,
+    create_demo_usage, create_demo_invite, apply_topup_credits, log_topup_transaction,
     get_billing_periods, get_model_usage_for_period,
     set_subscription_pending_cancellation, resume_subscription,
 )
@@ -118,12 +118,11 @@ async def signup(request: Request):
         return response
 
     # Invite code provided — validate it
-    code_valid = await use_invite_code(invite_code, email)
-    if not code_valid:
+    code_type = await use_invite_code(invite_code, email)
+    if not code_type:
         return JSONResponse({"error": "Invalid or already used invite code"}, status_code=400)
 
-    is_demo = DEMO_INVITE_CODE and invite_code.strip().upper() == DEMO_INVITE_CODE.upper()
-    if is_demo:
+    if code_type == "demo":
         await create_user(email, hash_password(password), name or None, access_tier="demo")
         await create_demo_usage(email)
     else:
@@ -132,7 +131,7 @@ async def signup(request: Request):
     await update_last_login(email)
     token = create_session_token(email)
     is_admin = ADMIN_EMAIL and email.lower() == ADMIN_EMAIL.lower()
-    redirect = "/" if is_demo else "/pricing"
+    redirect = "/" if code_type == "demo" else "/pricing"
     response = JSONResponse({"status": "ok", "email": email, "is_admin": bool(is_admin), "redirect": redirect})
     response.set_cookie("session", token, httponly=True, samesite="none", secure=True, max_age=86400)
     return response

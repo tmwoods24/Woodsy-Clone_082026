@@ -23,9 +23,6 @@ SESSION_MAX_AGE = 86400  # 24 hours
 # CORS — add custom domains here (comma-separated) so they're allowed without a code deploy
 EXTRA_CORS_ORIGINS = [o.strip() for o in os.getenv("EXTRA_CORS_ORIGINS", "").split(",") if o.strip()]
 
-# Invite codes
-DEMO_INVITE_CODE = os.getenv("DEMO_INVITE_CODE", "YOURFREEDEMO")
-
 # Admin notifications
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "tmeli@chicagobooth.edu")
 
