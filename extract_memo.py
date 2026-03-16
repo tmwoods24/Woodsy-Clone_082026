@@ -2073,10 +2073,10 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
     table = doc.add_table(rows=6, cols=2)
     table.style = 'Table Grid'
 
-    # Set column widths by setting width on each cell: 1.5 inches, 5 inches
+    # Set column widths by setting width on each cell: 1.1 inches, 5.4 inches
     for row in table.rows:
-        row.cells[0].width = Inches(1.5)
-        row.cells[1].width = Inches(5)
+        row.cells[0].width = Inches(1.1)
+        row.cells[1].width = Inches(5.4)
 
     # Header row
     hdr_cells = table.rows[0].cells
@@ -2417,7 +2417,7 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
     # Subtitle
     subtitle = doc.add_paragraph()
     subtitle.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = subtitle.add_run('Short Form \u2014 5-Page Summary')
+    run = subtitle.add_run('Short Form \u2014 Brief Summary')
     run.italic = True
     run.font.size = Pt(11)
     subtitle.add_run(f'\nPrepared: {short_form.date_prepared}')
@@ -2599,6 +2599,13 @@ def format_discrepancy_tracker_docx(memo: InvestmentMemo, output_path: str) -> s
         run.font.name = 'Avenir Next LT Pro Demi'
         run.font.color.rgb = OLIVE_GREEN
 
+    # Tagline
+    tagline_para = doc.add_paragraph()
+    tagline_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    tagline_run = tagline_para.add_run('A summary of where the story doesn\u2019t add up')
+    tagline_run.italic = True
+    tagline_para.paragraph_format.space_after = Pt(4)
+
     header_para = doc.add_paragraph()
     header_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
     header_para.add_run(f'Prepared: {memo.date_prepared}\n')
@@ -2606,12 +2613,7 @@ def format_discrepancy_tracker_docx(memo: InvestmentMemo, output_path: str) -> s
 
     doc.add_paragraph()  # Spacer
 
-    total_discrepancies = 0
-    sections_with_discrepancies = []
-
-    # Section 1: Section-Level Discrepancies
-    doc.add_heading('I. Section-Level Discrepancies', level=1)
-
+    # --- Pre-compute all counts for the executive framing ---
     section_map = [
         ('Management Team', memo.management_team),
         ('Market Opportunity', memo.market_opportunity),
@@ -2623,8 +2625,93 @@ def format_discrepancy_tracker_docx(memo: InvestmentMemo, output_path: str) -> s
         ('Moat & Defensibility', memo.moat_defensibility),
     ]
 
+    _pre_section_counts = {}
+    for _sname, _sobj in section_map:
+        _d = getattr(_sobj, 'discrepancies', None) or []
+        if _d:
+            _pre_section_counts[_sname] = len(_d)
+
+    _pre_cross_count = len(memo.cross_section_issues) if memo.cross_section_issues else 0
+
+    _pre_enrichment_count = 0
+    if memo.enrichment_data:
+        for fv in memo.enrichment_data.get('founder_verifications', []):
+            _pre_enrichment_count += len(fv.get('discrepancies_with_memo', []))
+        for mv in memo.enrichment_data.get('market_validations', []):
+            if mv.get('supports_memo') is False:
+                _pre_enrichment_count += 1
+
+    _pre_sec_total = sum(_pre_section_counts.values())
+    _pre_total = _pre_sec_total + _pre_cross_count + _pre_enrichment_count
+
+    # Build count description
+    _count_parts = []
+    if _pre_sec_total:
+        _count_parts.append(f"{_pre_sec_total} section-level {'discrepancy' if _pre_sec_total == 1 else 'discrepancies'}")
+    if _pre_cross_count:
+        _count_parts.append(f"{_pre_cross_count} cross-section {'issue' if _pre_cross_count == 1 else 'issues'}")
+    if _pre_enrichment_count:
+        _count_parts.append(f"{_pre_enrichment_count} enrichment {'discrepancy' if _pre_enrichment_count == 1 else 'discrepancies'}")
+
+    if len(_count_parts) > 1:
+        _count_str = ', '.join(_count_parts[:-1]) + f' and {_count_parts[-1]}'
+    elif _count_parts:
+        _count_str = _count_parts[0]
+    else:
+        _count_str = None
+
+    # Identify dominant theme from cross-section issues and top sections
+    _type_counts = {}
+    _section_freq = {}
+    for _issue in (memo.cross_section_issues or []):
+        _t = getattr(_issue, 'issue_type', None)
+        if _t:
+            _type_counts[_t] = _type_counts.get(_t, 0) + 1
+        for _s in (getattr(_issue, 'sections_involved', None) or []):
+            _section_freq[str(_s)] = _section_freq.get(str(_s), 0) + 1
+
+    _dominant_type = max(_type_counts, key=_type_counts.get) if _type_counts else None
+    _top_sec_disc = sorted(_pre_section_counts.items(), key=lambda x: -x[1])[:2]
+    _top_cross_secs = sorted(_section_freq.items(), key=lambda x: -x[1])[:2]
+
+    _theme_parts = []
+    if _top_sec_disc:
+        _sec_names = ' and '.join(s for s, _ in _top_sec_disc)
+        _theme_parts.append(f"issues cluster most heavily around {_sec_names}")
+    if _dominant_type and _type_counts.get(_dominant_type, 0) > 1:
+        _type_label = {"contradiction": "direct contradictions between source materials", "tension": "unresolved tensions between sections", "gap": "analytical gaps where risks were not fully carried through"}.get(_dominant_type, _dominant_type + "s")
+        _theme_parts.append(f"the cross-section analysis is dominated by {_type_label}")
+    if _top_cross_secs and not _top_sec_disc:
+        _cs_names = ' and '.join(s for s, _ in _top_cross_secs)
+        _theme_parts.append(f"with {_cs_names} appearing most frequently in cross-section comparisons")
+
+    if _pre_total == 0:
+        _framing_text = (
+            f"This report evaluates {memo.company_name}. No discrepancies or cross-section issues "
+            f"were identified in the analysis, suggesting strong internal consistency across source materials."
+        )
+    else:
+        _verb = 'was' if _pre_total == 1 else 'were'
+        _theme_sentence = ('; '.join(_theme_parts).capitalize() + '.') if _theme_parts else ''
+        _framing_text = (
+            f"This report evaluates {memo.company_name}. Across the full analysis, "
+            f"{_count_str} {_verb} identified. {_theme_sentence}".strip()
+        )
+
+    framing_para = doc.add_paragraph()
+    framing_para.add_run(_framing_text)
+    framing_para.paragraph_format.space_after = Pt(8)
+
+    doc.add_paragraph()  # Spacer
+
+    total_discrepancies = 0
+    sections_with_discrepancies = []
+
+    # Section 1: Section-Level Discrepancies
+    doc.add_heading('I. Section-Level Discrepancies', level=1)
+
     any_section_discrepancies = False
-    for section_name, section_obj in section_map:
+    for section_name, section_obj in section_map:  # section_map defined above during pre-computation
         discrepancies = getattr(section_obj, 'discrepancies', None) or []
         if discrepancies:
             any_section_discrepancies = True
