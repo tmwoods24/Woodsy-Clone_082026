@@ -175,7 +175,8 @@ def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, out
 
 
 def start_job(job_id: str, dataroom_path: str, company_name: str, model: str, output_dir: str,
-              founder_linkedin_urls: dict = None, company_linkedin_url: str = None):
+              founder_linkedin_urls: dict = None, company_linkedin_url: str = None,
+              template_id: str = None, template_version: str = None):
     thread = threading.Thread(
         target=_run_job,
         args=(job_id, dataroom_path, company_name, model, output_dir),

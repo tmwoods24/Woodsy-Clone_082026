@@ -1,0 +1,243 @@
+"""
+Section Registry — authoritative source of all memo sections in the system.
+
+New section types (SaaS, AI, fintech, biotech, etc.) are added here without
+any changes to the template schema. The template schema validates section_ids
+against this registry.
+"""
+
+from typing import Dict, List, Literal, Optional, Union
+from pydantic import BaseModel
+
+
+# =============================================================================
+# SECTION DEFINITION MODEL
+# =============================================================================
+
+class SectionDefinition(BaseModel):
+    section_id: str
+    canonical_name: str
+    specialist_prompt_key: str
+    schema_class: str
+
+    applicable_focuses: Union[Literal["all"], List[str]]
+    applicable_stages: Union[Literal["all"], List[str]]
+
+    category: Literal["universal", "revenue_model", "technology", "gtm", "risk"]
+
+    prompt_status: Literal["active", "coming_soon", "pending_review", "rejected"] = "active"
+    default_depth: Literal["snapshot", "standard", "deep_dive"] = "standard"
+    default_enabled: bool = True
+
+
+# =============================================================================
+# SECTION REGISTRY — 15 entries (10 active + 5 coming_soon)
+# =============================================================================
+
+SECTION_REGISTRY: Dict[str, SectionDefinition] = {
+
+    # ── Active sections (all focuses, all stages) ─────────────────────────────
+
+    "executive_summary": SectionDefinition(
+        section_id="executive_summary",
+        canonical_name="Executive Summary",
+        specialist_prompt_key="Executive Summary",
+        schema_class="ExecutiveSummary",
+        applicable_focuses="all",
+        applicable_stages="all",
+        category="universal",
+    ),
+    "management_team": SectionDefinition(
+        section_id="management_team",
+        canonical_name="Management Team",
+        specialist_prompt_key="Management Team",
+        schema_class="ManagementTeam",
+        applicable_focuses="all",
+        applicable_stages="all",
+        category="universal",
+    ),
+    "market_opportunity": SectionDefinition(
+        section_id="market_opportunity",
+        canonical_name="Market Opportunity",
+        specialist_prompt_key="Market Opportunity",
+        schema_class="MarketOpportunity",
+        applicable_focuses="all",
+        applicable_stages="all",
+        category="universal",
+    ),
+    "business_model": SectionDefinition(
+        section_id="business_model",
+        canonical_name="Business Model",
+        specialist_prompt_key="Business Model",
+        schema_class="BusinessModel",
+        applicable_focuses="all",
+        applicable_stages="all",
+        category="revenue_model",
+    ),
+    "product_technology": SectionDefinition(
+        section_id="product_technology",
+        canonical_name="Product & Technology",
+        specialist_prompt_key="Product & Technology",
+        schema_class="ProductTechnology",
+        applicable_focuses="all",
+        applicable_stages="all",
+        category="technology",
+    ),
+    "gtm_strategy": SectionDefinition(
+        section_id="gtm_strategy",
+        canonical_name="Go-To-Market Strategy",
+        specialist_prompt_key="Go-To-Market Strategy",
+        schema_class="GTMStrategy",
+        applicable_focuses="all",
+        applicable_stages="all",
+        category="gtm",
+    ),
+    "traction_momentum": SectionDefinition(
+        section_id="traction_momentum",
+        canonical_name="Traction & Momentum",
+        specialist_prompt_key="Traction & Momentum",
+        schema_class="TractionMomentum",
+        applicable_focuses="all",
+        applicable_stages="all",
+        category="universal",
+    ),
+    "competitive_landscape": SectionDefinition(
+        section_id="competitive_landscape",
+        canonical_name="Competitive Landscape",
+        specialist_prompt_key="Competitive Landscape",
+        schema_class="CompetitiveLandscape",
+        applicable_focuses="all",
+        applicable_stages="all",
+        category="universal",
+    ),
+    "moat_defensibility": SectionDefinition(
+        section_id="moat_defensibility",
+        canonical_name="Moat & Defensibility",
+        specialist_prompt_key="Moat & Defensibility",
+        schema_class="MoatDefensibility",
+        applicable_focuses="all",
+        applicable_stages="all",
+        category="universal",
+    ),
+    "risks_open_questions": SectionDefinition(
+        section_id="risks_open_questions",
+        canonical_name="Risks & Open Questions",
+        specialist_prompt_key="Risks & Open Questions",
+        schema_class="RisksOpenQuestions",
+        applicable_focuses="all",
+        applicable_stages="all",
+        category="risk",
+    ),
+
+    # ── Coming-soon sections (focus/stage-specific, no prompt yet) ────────────
+
+    "unit_economics": SectionDefinition(
+        section_id="unit_economics",
+        canonical_name="Unit Economics",
+        specialist_prompt_key="Unit Economics",
+        schema_class="UnitEconomics",
+        applicable_focuses=["software", "ai-ml", "marketplace"],
+        applicable_stages="all",
+        category="revenue_model",
+        prompt_status="coming_soon",
+        default_enabled=False,
+    ),
+    "ai_model_architecture": SectionDefinition(
+        section_id="ai_model_architecture",
+        canonical_name="AI Model Architecture",
+        specialist_prompt_key="AI Model Architecture",
+        schema_class="AIModelArchitecture",
+        applicable_focuses=["ai-ml"],
+        applicable_stages="all",
+        category="technology",
+        prompt_status="coming_soon",
+        default_enabled=False,
+    ),
+    "product_led_growth": SectionDefinition(
+        section_id="product_led_growth",
+        canonical_name="Product-Led Growth",
+        specialist_prompt_key="Product-Led Growth",
+        schema_class="ProductLedGrowth",
+        applicable_focuses=["software", "ai-ml", "marketplace"],
+        applicable_stages="all",
+        category="gtm",
+        prompt_status="coming_soon",
+        default_enabled=False,
+    ),
+    "saas_metrics": SectionDefinition(
+        section_id="saas_metrics",
+        canonical_name="SaaS Metrics",
+        specialist_prompt_key="SaaS Metrics",
+        schema_class="SaaSMetrics",
+        applicable_focuses=["software", "ai-ml"],
+        applicable_stages="all",
+        category="revenue_model",
+        prompt_status="coming_soon",
+        default_enabled=False,
+    ),
+    "developer_ecosystem": SectionDefinition(
+        section_id="developer_ecosystem",
+        canonical_name="Developer Ecosystem",
+        specialist_prompt_key="Developer Ecosystem",
+        schema_class="DeveloperEcosystem",
+        applicable_focuses=["software", "ai-ml"],
+        applicable_stages="all",
+        category="gtm",
+        prompt_status="coming_soon",
+        default_enabled=False,
+    ),
+}
+
+
+# =============================================================================
+# REGISTRY HELPER FUNCTIONS
+# =============================================================================
+
+def get_active_sections() -> Dict[str, SectionDefinition]:
+    """Returns only entries where prompt_status == 'active'."""
+    return {k: v for k, v in SECTION_REGISTRY.items() if v.prompt_status == "active"}
+
+
+def get_all_sections() -> Dict[str, SectionDefinition]:
+    """Returns all entries regardless of status."""
+    return dict(SECTION_REGISTRY)
+
+
+def get_sections_for_context(focus: str, stage: str) -> Dict[str, SectionDefinition]:
+    """
+    Returns active sections applicable to the given focus and stage.
+
+    A section qualifies if:
+      - Its applicable_focuses is "all" OR focus is in applicable_focuses
+      - Its applicable_stages is "all" OR stage is in applicable_stages
+      - Its prompt_status is "active"
+
+    Focus and stage are free-form strings. Novel values (e.g. "fintech") return
+    all "all"-tagged sections until specialized sections are registered for them.
+    """
+    result = {}
+    for k, v in SECTION_REGISTRY.items():
+        if v.prompt_status != "active":
+            continue
+        focus_match = v.applicable_focuses == "all" or (
+            isinstance(v.applicable_focuses, list) and focus in v.applicable_focuses
+        )
+        stage_match = v.applicable_stages == "all" or (
+            isinstance(v.applicable_stages, list) and stage in v.applicable_stages
+        )
+        if focus_match and stage_match:
+            result[k] = v
+    return result
+
+
+def get_sections_for_focus(focus: str) -> Dict[str, SectionDefinition]:
+    """
+    Returns active sections applicable to the given focus, across all stages.
+    Convenience wrapper around get_sections_for_context.
+    """
+    return get_sections_for_context(focus=focus, stage="all")
+
+
+def get_section(section_id: str) -> Optional[SectionDefinition]:
+    """Returns a single entry by section_id, or None if not found."""
+    return SECTION_REGISTRY.get(section_id)

@@ -34,7 +34,12 @@ from web.database import (
     create_demo_usage, create_demo_invite, apply_topup_credits, log_topup_transaction,
     get_billing_periods, get_model_usage_for_period,
     set_subscription_pending_cancellation, resume_subscription,
+    create_template, get_template, list_templates, update_template,
+    delete_template, get_default_template,
+    list_templates_by_org, set_template_org,
 )
+from web.section_registry import get_section
+from web.template_schema import TemplateConfig
 
 stripe.api_key = STRIPE_SECRET_KEY
 
@@ -270,11 +275,23 @@ async def create_extraction_job(request: Request):
                     )
                 out.write(chunk)
 
-    await create_job(job_id, company_name, model, filenames, str(dataroom_path), str(output_dir), user_email=user_email)
+    # Resolve template_id and template_version (Option D: store updated_at as version)
+    template_id = form.get("template_id", "").strip() or None
+    template_version = None
+    if template_id:
+        tmpl_row = await get_template(template_id)
+        if tmpl_row:
+            template_version = tmpl_row.get("updated_at")
+        else:
+            template_id = None  # ignore unknown template_id
+
+    await create_job(job_id, company_name, model, filenames, str(dataroom_path), str(output_dir),
+                     user_email=user_email, template_id=template_id, template_version=template_version)
 
     # Launch background extraction
     start_job(job_id, str(dataroom_path), company_name, model, str(output_dir),
-              founder_linkedin_urls=linkedin_urls, company_linkedin_url=company_linkedin_url)
+              founder_linkedin_urls=linkedin_urls, company_linkedin_url=company_linkedin_url,
+              template_id=template_id, template_version=template_version)
 
     return JSONResponse({"job_id": job_id, "status": "pending"})
 
@@ -1260,3 +1277,189 @@ async def resume_subscription_endpoint(request: Request):
 
     await resume_subscription(user_email)
     return JSONResponse({"status": "active"})
+
+
+# =============================================================================
+# Templates — CRUD endpoints (T15–T18)
+# Route order matters: static paths (/defaults, /shared) MUST precede /{id}.
+# =============================================================================
+
+@router.get("/templates/defaults")
+async def get_default_template_endpoint(request: Request, stage: str = "", focus: str = "", vertical: str = ""):
+    """
+    Returns the best-match system template for a stage/focus pair.
+    Does not require authentication — system templates are not user-specific.
+    The vertical parameter is accepted but reserved for Phase 2.
+    """
+    template = await get_default_template(stage=stage, focus=focus)
+    if template is None:
+        raise HTTPException(status_code=404, detail="No system templates found.")
+    config = json.loads(template["config"])
+    return JSONResponse(config)
+
+
+@router.get("/templates/shared")
+async def list_shared_templates(request: Request):
+    """Returns templates shared within the current user's org."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    user = await get_user(user_email)
+    org_id = user.get("org_id") if user else None
+    if not org_id:
+        return JSONResponse([])
+    rows = await list_templates_by_org(org_id)
+    return JSONResponse(rows)
+
+
+@router.post("/templates", status_code=201)
+async def create_template_endpoint(request: Request):
+    """Create a new user template. Validates against TemplateConfig schema."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    body = await request.json()
+
+    # Validate all section_ids are registered
+    for section in body.get("sections", []):
+        sid = section.get("section_id", "")
+        if not get_section(sid):
+            raise HTTPException(
+                status_code=400,
+                detail=f"section_id '{sid}' is not a registered section.",
+            )
+
+    try:
+        t = TemplateConfig(**body)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    config_dict = t.to_versioned_dict()
+    row = await create_template(user_email=user_email, config_dict=config_dict)
+    return JSONResponse(row, status_code=201)
+
+
+@router.get("/templates")
+async def list_templates_endpoint(request: Request):
+    """List all templates visible to the current user. Metadata only."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    user = await get_user(user_email)
+    org_id = user.get("org_id") if user else None
+    rows = await list_templates(user_email=user_email, org_id=org_id)
+    return JSONResponse(rows)
+
+
+@router.get("/templates/{template_id}")
+async def get_template_endpoint(request: Request, template_id: str):
+    """Return a full template including config. 404 if not found or not accessible."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    template = await get_template(template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    if not template.get("is_system") and template.get("user_email") != user_email:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    config = json.loads(template["config"])
+    return JSONResponse(config)
+
+
+@router.put("/templates/{template_id}")
+async def update_template_endpoint(request: Request, template_id: str):
+    """Update a user-owned template. 403 for system templates or wrong owner."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    template = await get_template(template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    if template.get("is_system"):
+        raise HTTPException(status_code=403, detail="Cannot modify a system template.")
+    if template.get("user_email") != user_email:
+        raise HTTPException(status_code=403, detail="Cannot modify another user's template.")
+
+    body = await request.json()
+    try:
+        t = TemplateConfig(**body)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    config_dict = t.to_versioned_dict()
+    updated = await update_template(template_id=template_id, config_dict=config_dict, user_email=user_email)
+    return JSONResponse(json.loads(updated["config"]))
+
+
+@router.delete("/templates/{template_id}", status_code=204)
+async def delete_template_endpoint(request: Request, template_id: str):
+    """Delete a user-owned template. 403 for system templates or wrong owner."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    template = await get_template(template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    if template.get("is_system"):
+        raise HTTPException(status_code=403, detail="Cannot delete a system template.")
+    if template.get("user_email") != user_email:
+        raise HTTPException(status_code=403, detail="Cannot delete another user's template.")
+    await delete_template(template_id)
+
+
+@router.post("/templates/{template_id}/duplicate", status_code=201)
+async def duplicate_template_endpoint(request: Request, template_id: str):
+    """
+    Deep-copy a template. Assigns a new UUID, clears is_system,
+    sets owner to current user, appends ' (copy)' to name.
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    source = await get_template(template_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    if not source.get("is_system") and source.get("user_email") != user_email:
+        raise HTTPException(status_code=404, detail="Template not found.")
+
+    import copy
+    from datetime import datetime, timezone
+    config = copy.deepcopy(json.loads(source["config"]))
+    now = datetime.now(timezone.utc).isoformat()
+    config["template_id"] = str(uuid.uuid4())
+    config["is_system"] = False
+    config["is_default"] = False
+    config["name"] = f"{source['name']} (copy)"
+    config["created_at"] = now
+    config["updated_at"] = now
+
+    try:
+        TemplateConfig(**config)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    row = await create_template(user_email=user_email, config_dict=config, is_system=False)
+    return JSONResponse(row, status_code=201)
+
+
+@router.put("/templates/{template_id}/share")
+async def share_template_endpoint(request: Request, template_id: str):
+    """Set org_id on a template to share it with the current user's org."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    template = await get_template(template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    if template.get("is_system"):
+        raise HTTPException(status_code=403, detail="Cannot share a system template.")
+    if template.get("user_email") != user_email:
+        raise HTTPException(status_code=403, detail="Cannot share another user's template.")
+
+    user = await get_user(user_email)
+    org_id = user.get("org_id") if user else None
+    if not org_id:
+        raise HTTPException(status_code=400, detail="User has no org_id set.")
+
+    updated = await set_template_org(template_id, org_id)
+    return JSONResponse(json.loads(updated["config"]))

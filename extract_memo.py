@@ -989,6 +989,7 @@ def extract_full_memo(
     founder_linkedin_urls: Optional[dict] = None,
     company_linkedin_url: Optional[str] = None,
     job_id: Optional[str] = None,
+    template_config: Optional["TemplateConfig"] = None,
 ) -> InvestmentMemo:
     """
     Extract a complete investment memo from a data room.
@@ -1062,6 +1063,25 @@ def extract_full_memo(
             print(f"  [OK] Indexed {stats['num_vectors']} vectors")
             print(f"  [OK] Will retrieve top-{top_k} relevant chunks per section")
 
+    # Compile template overrides (Phase 1.4 — no-op when template_config is None)
+    compiled = None
+    if template_config is not None:
+        import asyncio
+        from web.template_compiler import compile_template_for_generation
+        compiled = asyncio.run(
+            compile_template_for_generation(
+                template_config,
+                base_specialist_prompts=SPECIALIST_PROMPTS,
+                base_section_queries={
+                    s.section_id: SECTION_QUERY_EXPANSIONS.get(
+                        s.specialist_prompt_key,
+                        [SECTION_QUERIES.get(s.specialist_prompt_key, "")],
+                    )
+                    for s in template_config.sections
+                },
+            )
+        )
+
     # Extract each section
     sections = {}
     all_retrieved_sources = []  # Track every source file actually retrieved across sections
@@ -1086,6 +1106,46 @@ def extract_full_memo(
         """
         if verbose:
             print(f"\n  [{section_index+1}/10] Extracting {section_name}...")
+
+        # Template compiler overrides (Phase 1.4 — active only when compiled is not None)
+        section_id = field_name
+        if compiled is not None:
+            specialist_prompt = compiled["compiled_prompts"].get(
+                section_id, SPECIALIST_PROMPTS.get(section_name)
+            )
+            if use_rag and rag_manager:
+                params = compiled["retrieval_params"].get(section_id, {})
+                tpq = params.get("top_k_per_query", top_k)
+                override_queries = compiled["compiled_queries"].get(section_id, [])
+                seen_ids: set = set()
+                relevant_chunks = []
+                for q in override_queries:
+                    results = rag_manager.retrieve(q.strip(), top_k=tpq)
+                    for chunk in nodes_to_chunks(results):
+                        cid = (
+                            chunk.chunk_id
+                            or f"{chunk.source_file}_{hash(chunk.content[:100])}"
+                        )
+                        if cid not in seen_ids:
+                            seen_ids.add(cid)
+                            relevant_chunks.append(chunk)
+                relevant_chunks.sort(key=lambda c: c.priority)
+            else:
+                relevant_chunks = chunks
+            retrieved_sources = [c.source_file for c in relevant_chunks]
+            section_data = extract_section(
+                client=client,
+                section_name=section_name,
+                schema_class=schema_class,
+                chunks=relevant_chunks,
+                company_name=company_name,
+                model=model,
+                system_prompt=specialist_prompt,
+                token_counter=token_counter,
+            )
+            if verbose:
+                print(f"  [{section_index+1}/10] {section_name} DONE")
+            return field_name, section_data, retrieved_sources
 
         # Get relevant chunks using per-category semantic retrieval or all chunks
         if use_rag and rag_manager:

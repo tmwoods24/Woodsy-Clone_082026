@@ -3,7 +3,8 @@ import secrets
 import uuid
 import aiosqlite
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
+from pathlib import Path
 from web.config import DB_PATH
 
 CREATE_JOBS_TABLE = """
@@ -161,6 +162,21 @@ CREATE TABLE IF NOT EXISTS topup_log (
 )
 """
 
+CREATE_TEMPLATES_TABLE = """
+CREATE TABLE IF NOT EXISTS templates (
+    id             TEXT PRIMARY KEY,
+    user_email     TEXT,
+    org_id         TEXT,
+    name           TEXT NOT NULL,
+    config         TEXT NOT NULL,
+    is_default     INTEGER DEFAULT 0,
+    is_system      INTEGER DEFAULT 0,
+    schema_version TEXT NOT NULL DEFAULT "1.0.0",
+    created_at     TEXT DEFAULT (datetime('now')),
+    updated_at     TEXT DEFAULT (datetime('now'))
+)
+"""
+
 SEED_PLANS = [
     ("plan_pony",     "Pony",     1400,  1,  100, None, "[]", 0),
     ("plan_centaur",  "Centaur",  2900,  5,  200, None, "[]", 0),
@@ -189,6 +205,8 @@ async def init_db():
         )
         await db.execute(CREATE_TOPUP_LOG_TABLE)
         await db.execute(CREATE_DEMO_INVITES_TABLE)
+        await db.execute(CREATE_TEMPLATES_TABLE)
+        await seed_system_templates(db)
         # Migrations for existing DBs
         for col, table in [
             ("last_login TEXT", "users"),
@@ -197,6 +215,11 @@ async def init_db():
             ("credit_limit INTEGER", "usage"),
             ("top_up_expiry TEXT", "usage"),
             ("cancel_at TEXT", "subscriptions"),
+            ("org_id TEXT", "templates"),
+            ("schema_version TEXT DEFAULT '1.0.0'", "templates"),
+            ("org_id TEXT", "users"),
+            ("template_id TEXT", "jobs"),
+            ("template_version TEXT", "jobs"),
         ]:
             try:
                 await db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
@@ -336,12 +359,13 @@ async def use_invite_code(code: str, email: str) -> str | None:
         return "standard"
 
 
-async def create_job(job_id, company_name, model, files_uploaded, dataroom_path, output_dir, user_email=None):
+async def create_job(job_id, company_name, model, files_uploaded, dataroom_path, output_dir, user_email=None,
+                     template_id: str = None, template_version: str = None):
     async with aiosqlite.connect(str(DB_PATH)) as db:
         await db.execute(
-            """INSERT INTO jobs (id, company_name, model, status, files_uploaded, dataroom_path, output_dir, file_count, user_email)
-               VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?)""",
-            (job_id, company_name, model, json.dumps(files_uploaded), dataroom_path, output_dir, len(files_uploaded), user_email)
+            """INSERT INTO jobs (id, company_name, model, status, files_uploaded, dataroom_path, output_dir, file_count, user_email, template_id, template_version)
+               VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)""",
+            (job_id, company_name, model, json.dumps(files_uploaded), dataroom_path, output_dir, len(files_uploaded), user_email, template_id, template_version)
         )
         await db.commit()
 
@@ -1343,3 +1367,323 @@ def update_job_sync(job_id, **fields):
         conn.commit()
     finally:
         conn.close()
+
+# =============================================================================
+# Templates — seed
+# =============================================================================
+
+_MHUB_TEMPLATE_PATH = Path(__file__).parent.parent / "data" / "templates" / "mhub_template.json"
+
+
+async def seed_system_templates(db):
+    """
+    Seed system templates into an open db connection.
+    Called from init_db() before commit. INSERT OR IGNORE so re-runs are safe.
+    """
+    from web.template_schema import (
+        TemplateConfig, FrameworkConfig, FrameworkDimension,
+    )
+
+    # ── Step 1: mhub_template.json ────────────────────────────────────────────
+    if _MHUB_TEMPLATE_PATH.exists():
+        with open(_MHUB_TEMPLATE_PATH, "r") as f:
+            mhub_data = json.load(f)
+        mhub = TemplateConfig(**mhub_data)
+        config_dict = mhub.to_versioned_dict()
+        await db.execute(
+            """INSERT OR IGNORE INTO templates
+               (id, user_email, org_id, name, config, is_default, is_system, schema_version)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            ("mhub-default-v1", None, mhub.org_id, mhub.name,
+             json.dumps(config_dict, default=str),
+             int(mhub.is_default), 1, mhub.schema_version),
+        )
+
+    # ── Frameworks ────────────────────────────────────────────────────────────
+    hardware_framework = FrameworkConfig(
+        name="5 M's",
+        description="Standard hardware accelerator evaluation framework.",
+        dimensions=[
+            FrameworkDimension(
+                display_name="Management",
+                description="Founding team domain credibility, execution capacity, commitment, and coachability.",
+                source_sections=["management_team"], order=1),
+            FrameworkDimension(
+                display_name="Market",
+                description="Market size, customer pain severity, wedge credibility, and macro tailwinds.",
+                source_sections=["market_opportunity", "competitive_landscape"], order=2),
+            FrameworkDimension(
+                display_name="Model",
+                description="Revenue architecture, unit economics, gross margin realism, and capital intensity.",
+                source_sections=["business_model", "traction_momentum"], order=3),
+            FrameworkDimension(
+                display_name="Momentum",
+                description="Traction quality by evidence hierarchy and fundraising context.",
+                source_sections=["traction_momentum", "gtm_strategy"], order=4),
+            FrameworkDimension(
+                display_name="Moat",
+                description="Current and projected defensibility: IP, process know-how, and regulatory positioning.",
+                source_sections=["moat_defensibility", "product_technology"], order=5),
+        ],
+    )
+
+    software_framework = FrameworkConfig(
+        name="4 Pillars",
+        description="Streamlined evaluation framework for software and AI companies.",
+        dimensions=[
+            FrameworkDimension(
+                display_name="Team",
+                description="Founding team domain credibility, execution capacity, and commitment.",
+                source_sections=["management_team"], order=1),
+            FrameworkDimension(
+                display_name="Market",
+                description="Market size, customer pain severity, wedge credibility, and tailwinds.",
+                source_sections=["market_opportunity", "competitive_landscape"], order=2),
+            FrameworkDimension(
+                display_name="Product",
+                description="Technical differentiation, product maturity, and go-to-market readiness.",
+                source_sections=["product_technology", "gtm_strategy"], order=3),
+            FrameworkDimension(
+                display_name="Traction",
+                description="Evidence-based momentum: revenue, retention, defensibility, and fundraising context.",
+                source_sections=["traction_momentum", "business_model", "moat_defensibility"], order=4),
+        ],
+    )
+
+    # ── Seed matrix ───────────────────────────────────────────────────────────
+    DEPTH_OVERRIDES = {
+        "pre-seed": {"business_model": "snapshot", "product_technology": "standard"},
+        "seed":     {},
+        "series-a": {"business_model": "deep_dive", "gtm_strategy": "deep_dive"},
+    }
+
+    matrix = [
+        ("system-pre-seed-hardware",  "pre-seed", "hardware",  hardware_framework),
+        ("system-pre-seed-software",  "pre-seed", "software",  software_framework),
+        ("system-pre-seed-ai",        "pre-seed", "ai-ml",     software_framework),
+        ("system-seed-hardware",      "seed",     "hardware",  hardware_framework),
+        ("system-seed-software",      "seed",     "software",  software_framework),
+        ("system-seed-ai",            "seed",     "ai-ml",     software_framework),
+        ("system-series-a-hardware",  "series-a", "hardware",  hardware_framework),
+        ("system-series-a-software",  "series-a", "software",  software_framework),
+    ]
+
+    for tmpl_id, stage, focus, framework in matrix:
+        t = TemplateConfig.create_default(stage=stage, focus=focus)
+        t.template_id = tmpl_id
+        t.is_system = True
+        t.name = f"System Template — {stage} / {focus}"
+        t.framework = framework
+
+        overrides = DEPTH_OVERRIDES.get(stage, {})
+        for s in t.sections:
+            if s.section_id in overrides:
+                s.depth = overrides[s.section_id]
+
+        config_dict = t.to_versioned_dict()
+        await db.execute(
+            """INSERT OR IGNORE INTO templates
+               (id, user_email, org_id, name, config, is_default, is_system, schema_version)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (tmpl_id, None, None, t.name,
+             json.dumps(config_dict, default=str),
+             0, 1, t.schema_version),
+        )
+
+
+# =============================================================================
+# Templates — CRUD helpers
+# =============================================================================
+
+async def create_template(user_email: str | None, config_dict: dict,
+                           is_system: bool = False) -> dict:
+    """Insert a new template row. Returns the full row as dict."""
+    template_id = config_dict.get("template_id") or str(uuid.uuid4())
+    config_dict["template_id"] = template_id
+    name = config_dict.get("name", "")
+    org_id = config_dict.get("org_id")
+    is_default = int(bool(config_dict.get("is_default", False)))
+    schema_version = config_dict.get("schema_version", "1.0.0")
+    config_json = json.dumps(config_dict, default=str)
+
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute(
+            """INSERT INTO templates
+               (id, user_email, org_id, name, config, is_default, is_system, schema_version)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (template_id, user_email, org_id, name, config_json,
+             is_default, int(is_system), schema_version),
+        )
+        await db.commit()
+        async with db.execute(
+            "SELECT * FROM templates WHERE id = ?", (template_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row)
+
+
+async def get_template(template_id: str) -> dict | None:
+    """Return a template row by id, or None if not found."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM templates WHERE id = ?", (template_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+async def list_templates(user_email: str, org_id: str | None = None) -> list[dict]:
+    """
+    Return template metadata visible to the given user.
+    Includes system templates, user-owned templates, and org-shared templates.
+    guided_route_tags extracted from config blob; full config omitted.
+    """
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        if org_id:
+            query = """
+                SELECT id, name, is_system, is_default, schema_version,
+                       created_at, updated_at, config
+                FROM templates
+                WHERE user_email = ? OR is_system = 1 OR org_id = ?
+                ORDER BY created_at DESC
+            """
+            params = (user_email, org_id)
+        else:
+            query = """
+                SELECT id, name, is_system, is_default, schema_version,
+                       created_at, updated_at, config
+                FROM templates
+                WHERE user_email = ? OR is_system = 1
+                ORDER BY created_at DESC
+            """
+            params = (user_email,)
+
+        async with db.execute(query, params) as cursor:
+            rows = await cursor.fetchall()
+
+    results = []
+    for row in rows:
+        d = dict(row)
+        raw_config = d.pop("config", None) or "{}"
+        try:
+            config = json.loads(raw_config)
+            d["guided_route_tags"] = config.get("guided_route_tags")
+        except Exception:
+            d["guided_route_tags"] = None
+        results.append(d)
+    return results
+
+
+async def update_template(template_id: str, config_dict: dict,
+                           user_email: str) -> dict | None:
+    """Update config and refresh updated_at. Returns updated row, or None if not found."""
+    name = config_dict.get("name", "")
+    config_json = json.dumps(config_dict, default=str)
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute(
+            """UPDATE templates
+               SET config = ?, name = ?, updated_at = datetime('now')
+               WHERE id = ?""",
+            (config_json, name, template_id),
+        )
+        await db.commit()
+        async with db.execute(
+            "SELECT * FROM templates WHERE id = ?", (template_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+async def delete_template(template_id: str) -> bool:
+    """Delete by id. Returns True if deleted, False if not found."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with db.execute(
+            "SELECT id FROM templates WHERE id = ?", (template_id,)
+        ) as cursor:
+            if await cursor.fetchone() is None:
+                return False
+        await db.execute("DELETE FROM templates WHERE id = ?", (template_id,))
+        await db.commit()
+        return True
+
+
+async def get_default_template(stage: str, focus: str) -> dict | None:
+    """
+    Returns the best-match system template for a stage/focus pair.
+    Resolution order:
+      1. Exact:       id = "system-{stage}-{focus}"
+      2. Stage match: any system template id LIKE "system-{stage}-%" (prefers hardware)
+      3. Fallback:    id = "system-pre-seed-hardware"
+    Returns None only if no system templates exist at all.
+    """
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+
+        # 1. Exact match
+        exact_id = f"system-{stage}-{focus}"
+        async with db.execute(
+            "SELECT * FROM templates WHERE id = ?", (exact_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            if row:
+                return dict(row)
+
+        # 2. Stage match — prefer hardware variant
+        async with db.execute(
+            "SELECT * FROM templates WHERE is_system = 1 AND id LIKE ?",
+            (f"system-{stage}-%",),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            if rows:
+                for row in rows:
+                    if dict(row)["id"].endswith("-hardware"):
+                        return dict(row)
+                return dict(rows[0])
+
+        # 3. Fallback
+        async with db.execute(
+            "SELECT * FROM templates WHERE id = ?", ("system-pre-seed-hardware",)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+async def list_templates_by_org(org_id: str) -> list[dict]:
+    """Return metadata for all templates shared with the given org."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """SELECT id, name, is_system, is_default, schema_version,
+                      created_at, updated_at, config
+               FROM templates WHERE org_id = ? ORDER BY created_at DESC""",
+            (org_id,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+    results = []
+    for row in rows:
+        d = dict(row)
+        raw = d.pop("config", None) or "{}"
+        try:
+            d["guided_route_tags"] = json.loads(raw).get("guided_route_tags")
+        except Exception:
+            d["guided_route_tags"] = None
+        results.append(d)
+    return results
+
+
+async def set_template_org(template_id: str, org_id: str) -> dict | None:
+    """Set org_id on a template for sharing. Returns updated row, or None if not found."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute(
+            "UPDATE templates SET org_id = ?, updated_at = datetime('now') WHERE id = ?",
+            (org_id, template_id),
+        )
+        await db.commit()
+        async with db.execute("SELECT * FROM templates WHERE id = ?", (template_id,)) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
