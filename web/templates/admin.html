@@ -72,6 +72,14 @@
         </table>
         <p id="no-usage" class="empty-state" style="display:none">No API usage recorded yet.</p>
         <p id="usage-total" style="margin-top:.75rem;font-weight:600;text-align:right"></p>
+
+        <h2 style="margin-top:2rem">Novel Section Review</h2>
+        <p style="color:#888;font-size:.9rem;margin-bottom:1rem">
+            Sections detected from uploaded memos that didn't match the existing registry.
+            Review and approve to make them available for future templates.
+        </p>
+        <div id="novel-sections-container"></div>
+        <p id="no-novel-sections" class="empty-state" style="display:none">No novel sections pending review.</p>
     </div>
 </div>
 {% endblock %}
@@ -94,12 +102,115 @@ function loadAdmin() {
             renderUsers(data.users);
             renderJobs(data.jobs);
             renderTokenUsage(data.token_usage || []);
+            loadNovelSections(key);
         })
         .catch(() => {
             const err = document.getElementById('auth-error');
             err.textContent = 'Invalid secret key';
             err.style.display = 'block';
         });
+}
+
+function loadNovelSections(key) {
+    const k = key || sessionStorage.getItem('adminKey');
+    fetch('/api/admin/novel-sections', { headers: { 'Authorization': k } })
+        .then(r => r.json())
+        .then(sections => renderNovelSections(sections, k))
+        .catch(() => {});
+}
+
+function renderNovelSections(sections, key) {
+    const container = document.getElementById('novel-sections-container');
+    const empty = document.getElementById('no-novel-sections');
+    if (!sections.length) {
+        empty.style.display = 'block';
+        container.innerHTML = '';
+        return;
+    }
+    empty.style.display = 'none';
+    container.innerHTML = sections.map(s => {
+        const sample = (s.sample_content || '').slice(0, 500);
+        const sampleHtml = sample ? `<p style="font-size:.85rem;color:#555;white-space:pre-wrap;background:#f9f9f9;padding:.5rem;border-radius:4px;margin:.5rem 0">${escHtml(sample)}</p>` : '';
+        return `
+        <div class="login-card" style="margin-bottom:1rem;padding:1.25rem" id="novel-card-${escAttr(s.section_id)}">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:.5rem">
+                <div>
+                    <strong>${escHtml(s.canonical_name)}</strong>
+                    <span style="font-size:.8rem;color:#888;margin-left:.5rem">${escHtml(s.section_id)}</span>
+                </div>
+                <span class="badge badge-processing" style="font-size:.75rem">pending review</span>
+            </div>
+            ${s.draft_description ? `<p style="font-size:.85rem;color:#666;margin:.25rem 0">${escHtml(s.draft_description)}</p>` : ''}
+            ${sampleHtml}
+            <div style="margin-top:.75rem">
+                <label style="font-size:.85rem;font-weight:600;display:block;margin-bottom:.25rem">Specialist Prompt</label>
+                <textarea id="prompt-${escAttr(s.section_id)}" rows="6"
+                    style="width:100%;font-size:.8rem;font-family:monospace;border:1px solid #ddd;border-radius:4px;padding:.5rem;resize:vertical"
+                >${escHtml(s.specialist_prompt || '')}</textarea>
+            </div>
+            <div style="margin-top:.75rem;display:flex;gap:.5rem">
+                <button class="btn btn-primary btn-small"
+                    onclick="approveNovel('${escAttr(s.section_id)}', false, '${escAttr(key)}')">
+                    Approve
+                </button>
+                <button class="btn btn-small"
+                    onclick="approveNovel('${escAttr(s.section_id)}', true, '${escAttr(key)}')">
+                    Edit + Approve
+                </button>
+                <button class="btn btn-small" style="color:#e74c3c;border-color:#e74c3c"
+                    onclick="rejectNovel('${escAttr(s.section_id)}', '${escAttr(key)}')">
+                    Reject
+                </button>
+            </div>
+        </div>`;
+    }).join('');
+}
+
+function approveNovel(sectionId, savePrompt, key) {
+    const doApprove = () => {
+        fetch(`/api/admin/novel-sections/${encodeURIComponent(sectionId)}/approve`, {
+            method: 'POST',
+            headers: { 'Authorization': key },
+        }).then(() => {
+            const card = document.getElementById(`novel-card-${sectionId}`);
+            if (card) card.remove();
+            const remaining = document.querySelectorAll('[id^="novel-card-"]');
+            if (!remaining.length) {
+                document.getElementById('no-novel-sections').style.display = 'block';
+            }
+        });
+    };
+    if (savePrompt) {
+        const prompt = document.getElementById(`prompt-${sectionId}`).value;
+        fetch(`/api/admin/novel-sections/${encodeURIComponent(sectionId)}/prompt`, {
+            method: 'PUT',
+            headers: { 'Authorization': key, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ specialist_prompt: prompt }),
+        }).then(doApprove);
+    } else {
+        doApprove();
+    }
+}
+
+function rejectNovel(sectionId, key) {
+    fetch(`/api/admin/novel-sections/${encodeURIComponent(sectionId)}/reject`, {
+        method: 'POST',
+        headers: { 'Authorization': key },
+    }).then(() => {
+        const card = document.getElementById(`novel-card-${sectionId}`);
+        if (card) card.remove();
+        const remaining = document.querySelectorAll('[id^="novel-card-"]');
+        if (!remaining.length) {
+            document.getElementById('no-novel-sections').style.display = 'block';
+        }
+    });
+}
+
+function escHtml(str) {
+    return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+function escAttr(str) {
+    return String(str).replace(/'/g, "\\'");
 }
 
 function renderUsers(users) {

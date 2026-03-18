@@ -177,6 +177,38 @@ CREATE TABLE IF NOT EXISTS templates (
 )
 """
 
+CREATE_MEMO_ANALYSIS_JOBS_TABLE = """
+CREATE TABLE IF NOT EXISTS memo_analysis_jobs (
+    id                TEXT PRIMARY KEY,
+    user_email        TEXT,
+    original_filename TEXT NOT NULL,
+    file_path         TEXT NOT NULL,
+    status            TEXT NOT NULL DEFAULT 'pending',
+    current_step      TEXT,
+    progress_pct      INTEGER DEFAULT 0,
+    result_json       TEXT,
+    error             TEXT,
+    template_id       TEXT,
+    created_at        TEXT DEFAULT (datetime('now')),
+    completed_at      TEXT
+)
+"""
+
+CREATE_NOVEL_SECTIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS novel_sections (
+    section_id         TEXT PRIMARY KEY,
+    canonical_name     TEXT NOT NULL,
+    prompt_status      TEXT NOT NULL DEFAULT 'pending_review',
+    specialist_prompt  TEXT,
+    sample_content     TEXT,
+    draft_description  TEXT,
+    source_memo_job_id TEXT,
+    created_at         TEXT DEFAULT (datetime('now')),
+    reviewed_at        TEXT,
+    reviewed_by        TEXT
+)
+"""
+
 SEED_PLANS = [
     ("plan_pony",     "Pony",     1400,  1,  100, None, "[]", 0),
     ("plan_centaur",  "Centaur",  2900,  5,  200, None, "[]", 0),
@@ -206,6 +238,8 @@ async def init_db():
         await db.execute(CREATE_TOPUP_LOG_TABLE)
         await db.execute(CREATE_DEMO_INVITES_TABLE)
         await db.execute(CREATE_TEMPLATES_TABLE)
+        await db.execute(CREATE_MEMO_ANALYSIS_JOBS_TABLE)
+        await db.execute(CREATE_NOVEL_SECTIONS_TABLE)
         await seed_system_templates(db)
         # Migrations for existing DBs
         for col, table in [
@@ -1687,3 +1721,185 @@ async def set_template_org(template_id: str, org_id: str) -> dict | None:
         async with db.execute("SELECT * FROM templates WHERE id = ?", (template_id,)) as cursor:
             row = await cursor.fetchone()
             return dict(row) if row else None
+
+
+# =============================================================================
+# Memo Analysis Jobs — helpers
+# =============================================================================
+
+async def create_memo_analysis_job(job_id: str, user_email: str,
+                                    original_filename: str, file_path: str) -> dict:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute(
+            """INSERT INTO memo_analysis_jobs
+               (id, user_email, original_filename, file_path, status)
+               VALUES (?, ?, ?, ?, 'pending')""",
+            (job_id, user_email, original_filename, file_path),
+        )
+        await db.commit()
+        async with db.execute(
+            "SELECT * FROM memo_analysis_jobs WHERE id = ?", (job_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row)
+
+
+async def get_memo_analysis_job(job_id: str) -> dict | None:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM memo_analysis_jobs WHERE id = ?", (job_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+def update_memo_analysis_job_sync(job_id: str, **fields):
+    """Synchronous update for use from background threads."""
+    set_clause = ", ".join(f"{k} = ?" for k in fields)
+    values = list(fields.values()) + [job_id]
+    conn = sqlite3.connect(str(DB_PATH))
+    try:
+        conn.execute(f"UPDATE memo_analysis_jobs SET {set_clause} WHERE id = ?", values)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def list_memo_analysis_jobs(user_email: str) -> list[dict]:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """SELECT id, user_email, original_filename, status, current_step,
+                      progress_pct, result_json, error, template_id, created_at, completed_at
+               FROM memo_analysis_jobs
+               WHERE user_email = ?
+               ORDER BY created_at DESC""",
+            (user_email,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [dict(row) for row in rows]
+
+
+# =============================================================================
+# Novel Sections — helpers
+# =============================================================================
+
+async def create_novel_section(section_id: str, canonical_name: str,
+                                specialist_prompt: str, sample_content: str,
+                                draft_description: str, source_memo_job_id: str) -> dict:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute(
+            """INSERT OR IGNORE INTO novel_sections
+               (section_id, canonical_name, specialist_prompt, sample_content,
+                draft_description, source_memo_job_id)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (section_id, canonical_name, specialist_prompt, sample_content,
+             draft_description, source_memo_job_id),
+        )
+        await db.commit()
+        async with db.execute(
+            "SELECT * FROM novel_sections WHERE section_id = ?", (section_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else {}
+
+
+def create_novel_section_sync(section_id: str, canonical_name: str,
+                               specialist_prompt: str, sample_content: str,
+                               draft_description: str, source_memo_job_id: str):
+    """Synchronous version for use from background threads. Skips if section_id exists."""
+    conn = sqlite3.connect(str(DB_PATH))
+    try:
+        conn.execute(
+            """INSERT OR IGNORE INTO novel_sections
+               (section_id, canonical_name, specialist_prompt, sample_content,
+                draft_description, source_memo_job_id)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (section_id, canonical_name, specialist_prompt, sample_content,
+             draft_description, source_memo_job_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def get_novel_section(section_id: str) -> dict | None:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM novel_sections WHERE section_id = ?", (section_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
+async def list_novel_sections(status: str | None = None) -> list[dict]:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        if status:
+            async with db.execute(
+                "SELECT * FROM novel_sections WHERE prompt_status = ? ORDER BY created_at DESC",
+                (status,),
+            ) as cursor:
+                rows = await cursor.fetchall()
+        else:
+            async with db.execute(
+                "SELECT * FROM novel_sections ORDER BY created_at DESC"
+            ) as cursor:
+                rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
+
+def list_novel_sections_sync() -> list[dict]:
+    """Synchronous version for use in background threads and section_registry merge."""
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    try:
+        cursor = conn.execute("SELECT * FROM novel_sections ORDER BY created_at DESC")
+        rows = cursor.fetchall()
+        return [dict(row) for row in rows]
+    except Exception:
+        return []
+    finally:
+        conn.close()
+
+
+async def approve_novel_section(section_id: str, reviewed_by: str = "admin") -> bool:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            """UPDATE novel_sections
+               SET prompt_status = 'active',
+                   reviewed_at = datetime('now'),
+                   reviewed_by = ?
+               WHERE section_id = ?""",
+            (reviewed_by, section_id),
+        )
+        await db.commit()
+    return True
+
+
+async def reject_novel_section(section_id: str, reviewed_by: str = "admin") -> bool:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            """UPDATE novel_sections
+               SET prompt_status = 'rejected',
+                   reviewed_at = datetime('now'),
+                   reviewed_by = ?
+               WHERE section_id = ?""",
+            (reviewed_by, section_id),
+        )
+        await db.commit()
+    return True
+
+
+async def update_novel_section_prompt(section_id: str, specialist_prompt: str) -> bool:
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "UPDATE novel_sections SET specialist_prompt = ? WHERE section_id = ?",
+            (specialist_prompt, section_id),
+        )
+        await db.commit()
+    return True

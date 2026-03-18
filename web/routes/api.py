@@ -37,6 +37,9 @@ from web.database import (
     create_template, get_template, list_templates, update_template,
     delete_template, get_default_template,
     list_templates_by_org, set_template_org,
+    create_memo_analysis_job, get_memo_analysis_job, list_memo_analysis_jobs,
+    list_novel_sections, approve_novel_section, reject_novel_section,
+    update_novel_section_prompt,
 )
 from web.section_registry import get_section
 from web.template_schema import TemplateConfig
@@ -1393,6 +1396,129 @@ async def get_coming_soon_sections(request: Request, focus: str = ""):
             "category": defn.category,
         })
     return JSONResponse(results)
+
+
+@router.post("/templates/analyze-memo", status_code=202)
+async def analyze_memo(request: Request, memo_file: UploadFile = File(...)):
+    """Upload a memo PDF or DOCX and kick off background analysis."""
+    import threading
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+
+    original_filename = memo_file.filename or "memo"
+    ext = Path(original_filename).suffix.lower()
+    if ext not in (".pdf", ".docx"):
+        raise HTTPException(status_code=400, detail="Only .pdf and .docx files are accepted.")
+
+    job_id = str(uuid.uuid4())
+    upload_dir = Path(PERSISTENT_DIR) / "memo_uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    save_path = upload_dir / f"{job_id}_{original_filename}"
+
+    contents = await memo_file.read()
+    with open(save_path, "wb") as f:
+        f.write(contents)
+
+    await create_memo_analysis_job(job_id, user_email, original_filename, str(save_path))
+
+    from web.memo_analyzer import run_memo_analysis
+    thread = threading.Thread(
+        target=run_memo_analysis,
+        args=(job_id, str(save_path), user_email),
+        daemon=True,
+    )
+    thread.start()
+
+    return JSONResponse({"job_id": job_id, "status": "pending"}, status_code=202)
+
+
+@router.get("/templates/analyze-memo")
+async def list_memo_analysis_jobs_endpoint(request: Request):
+    """Return the authenticated user's memo analysis job history."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    jobs = await list_memo_analysis_jobs(user_email)
+    # Exclude internal file_path from response
+    for job in jobs:
+        job.pop("file_path", None)
+    return JSONResponse(jobs)
+
+
+@router.get("/templates/analyze-memo/{job_id}")
+async def get_memo_analysis_job_endpoint(request: Request, job_id: str):
+    """Return a memo analysis job row. Parses result_json when status is completed."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+
+    job = await get_memo_analysis_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.get("user_email") != user_email:
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    job.pop("file_path", None)
+    if job.get("status") == "completed" and job.get("result_json"):
+        try:
+            job["result"] = json.loads(job["result_json"])
+        except Exception:
+            job["result"] = None
+    return JSONResponse(job)
+
+
+@router.get("/admin/novel-sections")
+async def admin_list_novel_sections(request: Request):
+    """Return pending_review novel sections for admin review."""
+    auth = request.headers.get("Authorization", "")
+    if not APP_SECRET_KEY or auth != APP_SECRET_KEY:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    sections = await list_novel_sections(status="pending_review")
+    return JSONResponse(sections)
+
+
+@router.post("/admin/novel-sections/{section_id}/approve")
+async def admin_approve_novel_section(request: Request, section_id: str):
+    auth = request.headers.get("Authorization", "")
+    if not APP_SECRET_KEY or auth != APP_SECRET_KEY:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    await approve_novel_section(section_id)
+    # Notify the originating user if we can look up the job
+    try:
+        from web.database import get_novel_section
+        from web.memo_analyzer import notify_user_section_approved
+        row = await get_novel_section(section_id)
+        if row and row.get("source_memo_job_id"):
+            from web.database import get_memo_analysis_job
+            job = await get_memo_analysis_job(row["source_memo_job_id"])
+            if job and job.get("user_email"):
+                notify_user_section_approved(
+                    job["user_email"], section_id, row["canonical_name"]
+                )
+    except Exception:
+        pass
+    return JSONResponse({"status": "approved"})
+
+
+@router.post("/admin/novel-sections/{section_id}/reject")
+async def admin_reject_novel_section(request: Request, section_id: str):
+    auth = request.headers.get("Authorization", "")
+    if not APP_SECRET_KEY or auth != APP_SECRET_KEY:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    await reject_novel_section(section_id)
+    return JSONResponse({"status": "rejected"})
+
+
+@router.put("/admin/novel-sections/{section_id}/prompt")
+async def admin_update_novel_section_prompt(request: Request, section_id: str):
+    auth = request.headers.get("Authorization", "")
+    if not APP_SECRET_KEY or auth != APP_SECRET_KEY:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    body = await request.json()
+    specialist_prompt = body.get("specialist_prompt", "")
+    await update_novel_section_prompt(section_id, specialist_prompt)
+    return JSONResponse({"status": "updated"})
 
 
 @router.post("/templates", status_code=201)

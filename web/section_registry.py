@@ -193,14 +193,40 @@ SECTION_REGISTRY: Dict[str, SectionDefinition] = {
 # REGISTRY HELPER FUNCTIONS
 # =============================================================================
 
+def _novel_section_to_definition(row: dict) -> SectionDefinition:
+    """Convert a novel_sections DB row to a SectionDefinition."""
+    return SectionDefinition(
+        section_id=row["section_id"],
+        canonical_name=row["canonical_name"],
+        specialist_prompt_key=row["section_id"],
+        schema_class=row["section_id"],
+        applicable_focuses="all",
+        applicable_stages="all",
+        category="universal",
+        prompt_status=row.get("prompt_status", "pending_review"),
+        default_depth="standard",
+        default_enabled=True,
+    )
+
+
 def get_active_sections() -> Dict[str, SectionDefinition]:
     """Returns only entries where prompt_status == 'active'."""
-    return {k: v for k, v in SECTION_REGISTRY.items() if v.prompt_status == "active"}
+    return {k: v for k, v in get_all_sections().items() if v.prompt_status == "active"}
 
 
 def get_all_sections() -> Dict[str, SectionDefinition]:
-    """Returns all entries regardless of status."""
-    return dict(SECTION_REGISTRY)
+    """Returns all entries: in-memory registry merged with DB-persisted novel sections."""
+    result = dict(SECTION_REGISTRY)
+    try:
+        from web.database import list_novel_sections_sync
+        novel_rows = list_novel_sections_sync()
+        for row in novel_rows:
+            sid = row["section_id"]
+            if sid not in result:  # in-memory takes precedence on collision
+                result[sid] = _novel_section_to_definition(row)
+    except Exception:
+        pass  # DB unavailable (e.g. during tests without DB) — return in-memory only
+    return result
 
 
 def get_sections_for_context(focus: str, stage: str) -> Dict[str, SectionDefinition]:
@@ -216,7 +242,7 @@ def get_sections_for_context(focus: str, stage: str) -> Dict[str, SectionDefinit
     all "all"-tagged sections until specialized sections are registered for them.
     """
     result = {}
-    for k, v in SECTION_REGISTRY.items():
+    for k, v in get_all_sections().items():
         if v.prompt_status != "active":
             continue
         focus_match = v.applicable_focuses == "all" or (
@@ -239,5 +265,14 @@ def get_sections_for_focus(focus: str) -> Dict[str, SectionDefinition]:
 
 
 def get_section(section_id: str) -> Optional[SectionDefinition]:
-    """Returns a single entry by section_id, or None if not found."""
-    return SECTION_REGISTRY.get(section_id)
+    """Returns a single entry by section_id. Checks in-memory first, then DB."""
+    if section_id in SECTION_REGISTRY:
+        return SECTION_REGISTRY[section_id]
+    try:
+        from web.database import list_novel_sections_sync
+        for row in list_novel_sections_sync():
+            if row["section_id"] == section_id:
+                return _novel_section_to_definition(row)
+    except Exception:
+        pass
+    return None

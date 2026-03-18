@@ -222,6 +222,136 @@ otherwise calls `estimate_token_cost()` with no args (uses method default).
 
 ---
 
+## Phase 2.5 — Memo Analyzer & Novel Section Pipeline
+
+### Architectural decisions (pre-build flags)
+
+Three flags were resolved before implementation:
+
+| Flag | Decision |
+|---|---|
+| 1 — Novel section persistence | `novel_sections` DB table; `get_all_sections()` and `get_section()` merge via synchronous `list_novel_sections_sync()` |
+| 2 — Job table separation | `memo_analysis_jobs` table is separate from `jobs`; fields are memo-specific |
+| 3 — Confidence threshold | `MATCH_CONFIDENCE_THRESHOLD = 0.65` named constant in `memo_analyzer.py`; ≥0.85 clean, 0.65–0.85 low_confidence, <0.65 novel |
+
+Two additional resolutions during sanity check:
+- **Circular import:** `approve_novel_section` in `database.py` does NOT call `notify_user_section_approved`. Notification is called from the API endpoint handler after `approve_novel_section` returns.
+- **Test 5 spec inconsistency:** Changed test 5 from `"Team Assessment"` (which cannot score ≥0.85 with the described algorithm) to `"Management Team Overview"` (all canonical words present → 0.9).
+- **Partial analysis exception distinction:** `PartialAnalysisError(ValueError)` subclass for too-few-sections; plain `ValueError` for bad extension. `run_memo_analysis` routes each differently.
+
+### Modified file: `web/database.py`
+
+**Two new SQL constants:**
+
+- `CREATE_MEMO_ANALYSIS_JOBS_TABLE` — memo-specific job tracking
+- `CREATE_NOVEL_SECTIONS_TABLE` — novel section persistence with review workflow
+
+Both called from `init_db()`.
+
+**New helpers:**
+
+| Function | Type | Purpose |
+|---|---|---|
+| `create_memo_analysis_job(job_id, user_email, original_filename, file_path)` | async | Insert pending job row |
+| `get_memo_analysis_job(job_id)` | async | Fetch job by id |
+| `update_memo_analysis_job_sync(job_id, **fields)` | sync | Progress updates from background thread |
+| `list_memo_analysis_jobs(user_email)` | async | User job history (excludes file_path) |
+| `create_novel_section(...)` | async | Insert novel section (INSERT OR IGNORE) |
+| `create_novel_section_sync(...)` | sync | Same for background thread use |
+| `get_novel_section(section_id)` | async | Fetch by section_id |
+| `list_novel_sections(status=None)` | async | All or filtered by prompt_status |
+| `list_novel_sections_sync()` | sync | For section_registry merge — returns [] on DB error |
+| `approve_novel_section(section_id, reviewed_by)` | async | Sets prompt_status='active' |
+| `reject_novel_section(section_id, reviewed_by)` | async | Sets prompt_status='rejected' |
+| `update_novel_section_prompt(section_id, specialist_prompt)` | async | Update specialist_prompt field |
+
+### Modified file: `web/section_registry.py`
+
+**New private helper** `_novel_section_to_definition(row)`: converts a `novel_sections` DB row to a `SectionDefinition` with `applicable_focuses="all"`, `applicable_stages="all"`, `category="universal"`, `specialist_prompt_key=section_id`, `schema_class=section_id`.
+
+**`get_all_sections()` extended**: starts with `SECTION_REGISTRY`, calls `list_novel_sections_sync()`, adds any novel rows not already present. In-memory takes precedence on `section_id` collision. DB failures are silently swallowed (returns in-memory only).
+
+**`get_section(section_id)` extended**: checks `SECTION_REGISTRY` first, then iterates `list_novel_sections_sync()` for a fallback match. DB failures return `None`.
+
+**`get_active_sections()` updated**: now calls `get_all_sections()` internally (was `SECTION_REGISTRY.items()`), so approved novel sections are included automatically.
+
+**`get_sections_for_context()` updated**: same — iterates `get_all_sections()` instead of `SECTION_REGISTRY`.
+
+### New file: `web/memo_analyzer.py`
+
+**Constants:**
+```python
+MATCH_CONFIDENCE_THRESHOLD = 0.65
+ANALYSIS_MODEL = "claude-sonnet-4-5-20250929"
+HAIKU_MODEL = "claude-haiku-4-5-20251001"
+MIN_EXTRACTABLE_SECTIONS = 2
+```
+
+**`PartialAnalysisError(ValueError)`**: subclass raised when fewer than `MIN_EXTRACTABLE_SECTIONS` chunks are extracted. Distinct from plain `ValueError` (bad extension) so `run_memo_analysis` can route them differently.
+
+**`extract_memo_text(file_path)`**: extension check happens BEFORE importing `ingest` (avoiding `pypdf` import in tests). Returns `(full_text, section_chunks)`.
+
+**`extract_memo_structure(full_text)`**: single ANALYSIS_MODEL call, truncated to 80k chars. Retries once on JSON parse failure. Raises `ValueError` on second failure.
+
+**`_section_match_score(extracted_name, canonical_name)`**: normalizes both strings, applies tiered scoring: exact=1.0, all canonical words present=0.9, partial overlap=0.5×n (capped at 0.8), none=0.0. Stop words excluded from overlap scoring.
+
+**`match_sections_to_registry(extracted_sections)`**: calls `get_all_sections()` (includes approved novel sections). Returns per-section dicts with `matched`, `section_id`, `match_score`, `low_confidence`.
+
+**`infer_section_emphasis(section_id, canonical_name, content_sample)`**: HAIKU_MODEL call, 5s timeout, truncates at sentence boundary if >200 chars. Returns `None` on any exception.
+
+**`generate_novel_section_prompt(section_name, content_sample)`**: ANALYSIS_MODEL call, imports `BASE_RULES` from `specialist_prompts.py` (not `extract_memo.py` — BASE_RULES lives in specialist_prompts).
+
+**`assemble_template_config(match_results, emphasis_map, structure)`**: builds `TemplateConfig`. Framework: if 3–7 extracted dimensions, attempts `FrameworkConfig`; catches all exceptions → `framework=None`. Output style: maps extracted `citation_style` and `tone` to valid enum values with defaults.
+
+**`notify_user_section_approved(user_email, section_id, canonical_name)`**: stub, logs only.
+
+**`run_memo_analysis(job_id, file_path, user_email)`**: main orchestrator. Catches `PartialAnalysisError` → `status=completed` with `partial_analysis=True`. Catches `ValueError` → `status=failed`. Uses `asyncio.new_event_loop()` to call async `create_template` from background thread.
+
+### New endpoints in `web/routes/api.py`
+
+Seven new endpoints. All analyze-memo static routes are placed before `POST /templates` (and therefore before `/{template_id}` dynamic routes).
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| `POST` | `/api/templates/analyze-memo` | Session | Multipart; saves to `data/memo_uploads/`; launches background thread |
+| `GET` | `/api/templates/analyze-memo` | Session | User job history; `file_path` excluded from response |
+| `GET` | `/api/templates/analyze-memo/{job_id}` | Session | 403 if job belongs to different user; parses `result_json` to `result` key when completed |
+| `GET` | `/api/admin/novel-sections` | APP_SECRET_KEY | Returns `pending_review` novel sections |
+| `POST` | `/api/admin/novel-sections/{section_id}/approve` | APP_SECRET_KEY | Calls `notify_user_section_approved` after approving |
+| `POST` | `/api/admin/novel-sections/{section_id}/reject` | APP_SECRET_KEY | |
+| `PUT` | `/api/admin/novel-sections/{section_id}/prompt` | APP_SECRET_KEY | Body: `{"specialist_prompt": str}` |
+
+### Modified file: `web/templates/admin.html`
+
+Added "Novel Section Review" section after the API Cost table. Loads via `loadNovelSections(key)` called from `loadAdmin()`. Each pending novel section renders as a card with: `canonical_name`, `section_id`, `draft_description`, `sample_content` (500 chars), editable `specialist_prompt` textarea, and three buttons: Approve, Edit + Approve, Reject. Removed cards on action without full page reload.
+
+### New file: `tests/test_memo_analyzer.py`
+
+18 tests. All passing.
+
+| # | What it tests |
+|---|---|
+| 1 | `extract_memo_text` raises `ValueError` for `.txt` extension |
+| 2 | `extract_memo_text` raises `PartialAnalysisError` when `parse_pdf` returns 1 chunk |
+| 3 | `_section_match_score` returns 1.0 for identical normalized strings |
+| 4 | `_section_match_score` returns ≥0.85 when all canonical words present in extracted |
+| 5 | `_section_match_score("Management Team Overview", "management_team")` → ≥0.85 |
+| 6 | `_section_match_score("Financial Projections", "management_team")` → <0.65 |
+| 7 | `match_sections_to_registry` returns `matched=True` for clear registry match |
+| 8 | `match_sections_to_registry` returns `matched=False` for "SAFE Note Cap Table Analysis" |
+| 9 | `match_sections_to_registry` sets `low_confidence=True` for 0.65–0.85 score (mocked) |
+| 10 | `infer_section_emphasis` returns `None` on `TimeoutError` |
+| 11 | `infer_section_emphasis` truncates >200 chars at sentence boundary |
+| 12 | `assemble_template_config` produces valid `TemplateConfig` from minimal match |
+| 13 | `assemble_template_config` sets `framework=None` when dimensions list is empty |
+| 14 | `assemble_template_config` sets `framework=None` when `FrameworkConfig` raises |
+| 15 | `assemble_template_config` includes matched sections with correct emphasis |
+| 16 | `run_memo_analysis` sets `status=failed` when `extract_memo_text` raises `ValueError` |
+| 17 | `run_memo_analysis` sets `status=completed` with `partial_analysis=True` on `PartialAnalysisError` |
+| 18 | `"Cap Table & SAFE Analysis"` → `"cap_table_safe_analysis"` via slugification regex |
+
+---
+
 ## Test Summary (cumulative)
 
 | Phase | Test file | Tests |
@@ -232,6 +362,7 @@ otherwise calls `estimate_token_cost()` with no args (uses method default).
 | 1.4 | `tests/test_template_compiler.py` | 29 |
 | 2.1 | `tests/test_guided_route_backend.py` | 13 |
 | 2.2 | `tests/test_token_estimate.py` | 13 |
-| **Total** | | **117** |
+| 2.5 | `tests/test_memo_analyzer.py` | 18 |
+| **Total** | | **135** |
 
-All 117 tests passing.
+All 135 tests passing (142 including pre-existing `test_user_isolation.py`).
