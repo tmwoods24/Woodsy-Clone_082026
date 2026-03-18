@@ -1312,6 +1312,89 @@ async def list_shared_templates(request: Request):
     return JSONResponse(rows)
 
 
+@router.get("/templates/system-options")
+async def get_system_options(request: Request):
+    """
+    Returns the distinct stages and focuses available from seeded system templates.
+    No auth required. Parses IDs matching system-{stage}-{focus} pattern.
+    Never 500s — returns empty lists if no system templates exist.
+    """
+    import aiosqlite
+    from web.database import DB_PATH
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT id FROM templates WHERE is_system = 1"
+            ) as cursor:
+                rows = await cursor.fetchall()
+    except Exception:
+        return JSONResponse({"stages": [], "focuses": []})
+
+    stages = set()
+    focuses = set()
+    for row in rows:
+        tid = row["id"]
+        if not tid.startswith("system-"):
+            continue
+        # strip "system-" prefix, then split: focus is last token, stage is the rest
+        rest = tid[len("system-"):]
+        parts = rest.rsplit("-", 1)
+        if len(parts) != 2:
+            continue
+        stage_part, focus_part = parts
+        stages.add(stage_part)
+        focuses.add(focus_part)
+
+    return JSONResponse({
+        "stages": sorted(stages),
+        "focuses": sorted(focuses),
+    })
+
+
+@router.get("/templates/vertical-defaults")
+async def get_vertical_defaults_endpoint(request: Request, vertical: str = ""):
+    """
+    Returns emphasis defaults for a named vertical, or all verticals if none specified.
+    No auth required. Returns {} for unknown verticals — never 404.
+    """
+    from web.vertical_defaults import (
+        VERTICAL_EMPHASIS_DEFAULTS,
+        VERTICAL_NAMES,
+        get_vertical_defaults,
+    )
+    if vertical:
+        return JSONResponse({
+            "vertical": vertical,
+            "emphasis_defaults": get_vertical_defaults(vertical),
+        })
+    return JSONResponse({"verticals": VERTICAL_EMPHASIS_DEFAULTS})
+
+
+@router.get("/sections/coming-soon")
+async def get_coming_soon_sections(request: Request, focus: str = ""):
+    """
+    Returns coming_soon sections from the registry, optionally filtered by focus.
+    No auth required.
+    """
+    from web.section_registry import get_all_sections
+    all_sections = get_all_sections()
+    results = []
+    for section_id, defn in all_sections.items():
+        if defn.prompt_status != "coming_soon":
+            continue
+        if focus:
+            if defn.applicable_focuses != "all" and focus not in defn.applicable_focuses:
+                continue
+        results.append({
+            "section_id": defn.section_id,
+            "canonical_name": defn.canonical_name,
+            "applicable_focuses": defn.applicable_focuses,
+            "category": defn.category,
+        })
+    return JSONResponse(results)
+
+
 @router.post("/templates", status_code=201)
 async def create_template_endpoint(request: Request):
     """Create a new user template. Validates against TemplateConfig schema."""
@@ -1364,6 +1447,23 @@ async def get_template_endpoint(request: Request, template_id: str):
         raise HTTPException(status_code=404, detail="Template not found.")
     config = json.loads(template["config"])
     return JSONResponse(config)
+
+
+@router.get("/templates/{template_id}/estimate")
+async def estimate_template_cost(request: Request, template_id: str, model: str = None):
+    """
+    Returns token cost estimate for a template. Auth required.
+    Read-only — no ownership check beyond authentication.
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    template = await get_template(template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    from web.template_schema import TemplateConfig
+    config = TemplateConfig(**json.loads(template["config"]))
+    result = config.estimate_token_cost(model=model) if model else config.estimate_token_cost()
+    return JSONResponse(result)
 
 
 @router.put("/templates/{template_id}")

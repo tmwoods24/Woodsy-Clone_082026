@@ -17,6 +17,13 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from web.section_registry import get_section, get_sections_for_context
 
 
+# Pricing in USD per million tokens — update when model pricing changes
+_PRICING: dict[str, dict[str, float]] = {
+    "claude-sonnet-4-5-20250929": {"input": 3.00, "output": 15.00},
+}
+_DEFAULT_PRICING = {"input": 3.00, "output": 15.00}
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -414,28 +421,41 @@ class TemplateConfig(BaseModel):
                 return s
         return None
 
-    def estimate_token_cost(self) -> dict:
+    def estimate_token_cost(self, model: str = "claude-sonnet-4-5-20250929") -> dict:
         """
         Returns a token cost estimate for all runnable sections.
         Base: 2000 input / 800 output per section.
         Depth multipliers: snapshot 0.4, standard 1.0, deep_dive 1.6.
+        Output-length multipliers: brief 0.6, standard 1.0, extended 1.5.
+        Output-length multiplier applies to output tokens only.
         """
-        multipliers = {"snapshot": 0.4, "standard": 1.0, "deep_dive": 1.6}
+        depth_multipliers = {"snapshot": 0.4, "standard": 1.0, "deep_dive": 1.6}
+        output_length_multipliers = {"brief": 0.6, "standard": 1.0, "extended": 1.5}
         base_input, base_output = 2000, 800
-        per_section: Dict[str, Dict[str, int]] = {}
+        pricing = _PRICING.get(model, _DEFAULT_PRICING)
+        per_section: Dict[str, dict] = {}
         total_input = total_output = 0
         for section in self.get_runnable_sections():
-            mult = multipliers[section.depth]
-            inp = int(base_input * mult)
-            out = int(base_output * mult)
-            per_section[section.section_id] = {"input": inp, "output": out}
+            depth_mult = depth_multipliers[section.depth]
+            ol_mult = output_length_multipliers[section.output_length]
+            inp = int(base_input * depth_mult)
+            out = int(base_output * depth_mult * ol_mult)
+            cost = round(
+                (inp / 1_000_000 * pricing["input"])
+                + (out / 1_000_000 * pricing["output"]),
+                4,
+            )
+            per_section[section.section_id] = {"input": inp, "output": out, "cost_usd": cost}
             total_input += inp
             total_output += out
+        estimated_cost = round(sum(v["cost_usd"] for v in per_section.values()), 4)
         return {
             "per_section": per_section,
             "total_input": total_input,
             "total_output": total_output,
             "total": total_input + total_output,
+            "estimated_cost_usd": estimated_cost,
+            "model": model,
         }
 
     def to_versioned_dict(self) -> dict:
