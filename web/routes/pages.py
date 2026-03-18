@@ -49,6 +49,24 @@ async def job_history_page(request: Request):
     return templates.TemplateResponse("job_history.html", {"request": request, "jobs": jobs, "comparisons": comparisons})
 
 
+@router.get("/templates/analyze-memo", response_class=HTMLResponse)
+async def memo_analyze_page(request: Request):
+    if not is_authenticated(request):
+        return RedirectResponse(url="/login", status_code=303)
+    return templates.TemplateResponse("memo_analyze.html", {"request": request})
+
+
+@router.get("/templates/editor/{template_id}", response_class=HTMLResponse)
+async def template_editor_page(request: Request, template_id: str):
+    if not is_authenticated(request):
+        return RedirectResponse(url="/login", status_code=303)
+    return templates.TemplateResponse(
+        "template_editor.html", {"request": request, "template_id": template_id}
+    )
+
+
 @router.get("/admin", response_class=HTMLResponse)
 async def admin_page(request: Request):
+    if not is_authenticated(request):
+        return RedirectResponse(url="/login", status_code=303)
     return templates.TemplateResponse("admin.html", {"request": request})
