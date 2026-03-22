@@ -122,17 +122,17 @@ def test_estimated_cost_equals_sum_of_per_section_costs():
 # Test 9: zero runnable sections
 # =============================================================================
 
-def test_zero_runnable_sections_returns_zero_cost_and_empty_per_section():
-    # one coming_soon section (enabled=True) + one active section (enabled=False)
-    # → validator passes (one enabled), get_runnable_sections() returns []
+def test_disabled_sections_excluded_from_cost():
+    # unit_economics is now active; disabled sections are excluded from cost estimate
+    # validator passes (unit_economics enabled=True), management_team disabled
     sections = [
-        make_section("unit_economics", 1, enabled=True),   # coming_soon
-        make_section("management_team", 2, enabled=False),  # active but disabled
+        make_section("unit_economics", 1, enabled=True),
+        make_section("management_team", 2, enabled=False),
     ]
-    t = TemplateConfig(name="Empty Runnable", sections=sections)
+    t = TemplateConfig(name="Test", sections=sections)
     result = t.estimate_token_cost()
-    assert result["estimated_cost_usd"] == 0.0
-    assert result["per_section"] == {}
+    assert "unit_economics" in result["per_section"]
+    assert "management_team" not in result["per_section"]
 
 
 # =============================================================================
@@ -167,12 +167,13 @@ def test_estimate_token_cost_deep_dive_greater_than_snapshot_regression():
     assert deep.estimate_token_cost()["total"] > snap.estimate_token_cost()["total"]
 
 
-def test_estimate_token_cost_excludes_coming_soon_regression():
+def test_estimate_token_cost_includes_newly_active_unit_economics():
+    # unit_economics is now active; both sections appear in the cost estimate
     sections = [
         make_section("executive_summary", 1),
-        make_section("unit_economics", 2, enabled=True),  # coming_soon
+        make_section("unit_economics", 2, enabled=True),
     ]
     t = TemplateConfig(name="Test", sections=sections)
     cost = t.estimate_token_cost()
-    assert "unit_economics" not in cost["per_section"]
+    assert "unit_economics" in cost["per_section"]
     assert "executive_summary" in cost["per_section"]

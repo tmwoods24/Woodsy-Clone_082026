@@ -275,35 +275,39 @@ async def test_get_runnable_section_configs_returns_all_10_for_active_template()
     assert skipped == []
 
 
-async def test_get_runnable_section_configs_excludes_coming_soon_when_enabled():
-    """unit_economics is coming_soon — force it enabled to verify it is excluded."""
+async def test_get_runnable_section_configs_includes_newly_active_unit_economics():
+    """unit_economics is now active; it is runnable when enabled=True."""
     template = _make_active_template()
-    # Add a coming_soon section with enabled=True
-    coming_soon = SectionConfig(
+    active_section = SectionConfig(
         section_id="unit_economics",
         order=11,
         enabled=True,
     )
-    template.sections.append(coming_soon)
+    template.sections.append(active_section)
+    runnable, skipped = get_runnable_section_configs(template)
+    runnable_ids = {s.section_id for s in runnable}
+    assert "unit_economics" in runnable_ids
+    assert skipped == []
+
+
+async def test_get_runnable_section_configs_produces_no_skipped_when_all_active():
+    """No skipped notes when all enabled sections are active."""
+    template = _make_active_template()
+    active_section = SectionConfig(section_id="unit_economics", order=11, enabled=True)
+    template.sections.append(active_section)
+    _, skipped = get_runnable_section_configs(template)
+    assert skipped == []
+
+
+async def test_get_runnable_section_configs_disabled_section_not_in_runnable():
+    """Disabled sections are excluded from runnable regardless of prompt_status."""
+    template = _make_active_template()
+    disabled = SectionConfig(section_id="unit_economics", order=11, enabled=False)
+    template.sections.append(disabled)
     runnable, skipped = get_runnable_section_configs(template)
     runnable_ids = {s.section_id for s in runnable}
     assert "unit_economics" not in runnable_ids
-
-
-async def test_get_runnable_section_configs_produces_skipped_note_for_each_excluded():
-    template = _make_active_template()
-    coming_soon = SectionConfig(section_id="unit_economics", order=11, enabled=True)
-    template.sections.append(coming_soon)
-    _, skipped = get_runnable_section_configs(template)
-    assert len(skipped) == 1
-
-
-async def test_get_runnable_section_configs_skipped_note_contains_display_name():
-    template = _make_active_template()
-    coming_soon = SectionConfig(section_id="unit_economics", order=11, enabled=True)
-    template.sections.append(coming_soon)
-    _, skipped = get_runnable_section_configs(template)
-    assert "Unit Economics" in skipped[0]
+    assert skipped == []  # disabled sections don't generate skipped notes
 
 
 # =============================================================================

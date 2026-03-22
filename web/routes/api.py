@@ -1,3 +1,4 @@
+import asyncio
 import json
 import shutil
 import uuid
@@ -37,12 +38,15 @@ from web.database import (
     create_template, get_template, list_templates, update_template,
     delete_template, get_default_template,
     list_templates_by_org, set_template_org,
+    touch_template_last_used, set_default_template,
+    create_template_version, get_template_versions,
+    get_template_version, restore_template_version,
     create_memo_analysis_job, get_memo_analysis_job, list_memo_analysis_jobs,
     list_novel_sections, approve_novel_section, reject_novel_section,
     update_novel_section_prompt,
 )
-from web.section_registry import get_section
-from web.template_schema import TemplateConfig
+from web.section_registry import get_section, get_sections_for_context
+from web.template_schema import TemplateConfig, SectionConfig, GuidedRouteTags
 
 stripe.api_key = STRIPE_SECRET_KEY
 
@@ -290,6 +294,10 @@ async def create_extraction_job(request: Request):
 
     await create_job(job_id, company_name, model, filenames, str(dataroom_path), str(output_dir),
                      user_email=user_email, template_id=template_id, template_version=template_version)
+
+    # Fire-and-forget: record that this template was used
+    if template_id:
+        asyncio.create_task(touch_template_last_used(template_id))
 
     # Launch background extraction
     start_job(job_id, str(dataroom_path), company_name, model, str(output_dir),
@@ -1148,6 +1156,7 @@ async def auth_me(request: Request):
         "is_admin": bool(is_admin),
         "is_owner": bool(is_owner),
         "subscription": plan_id,
+        "org_id": user.get("org_id") if user else None,
     })
 
 
@@ -1374,6 +1383,167 @@ async def get_vertical_defaults_endpoint(request: Request, vertical: str = ""):
     return JSONResponse({"verticals": VERTICAL_EMPHASIS_DEFAULTS})
 
 
+@router.get("/templates/focus-taxonomy")
+async def get_focus_taxonomy(request: Request, focus_id: str = ""):
+    """
+    Returns the full focus taxonomy or sub-verticals for a specific focus.
+    No auth required. Returns {"verticals": []} for unknown focus_id — never 404.
+    """
+    from web.diligence_lens_defaults import (
+        get_focus_categories,
+        get_subverticals,
+    )
+    from web.diligence_lens_catalog import DILIGENCE_LENS_CATALOG
+
+    if focus_id:
+        focus = DILIGENCE_LENS_CATALOG.get(focus_id)
+        if focus is None:
+            return JSONResponse({"focus_id": focus_id, "focus_label": "", "verticals": []})
+        verticals = get_subverticals(focus_id)
+        return JSONResponse({
+            "focus_id": focus_id,
+            "focus_label": focus["focus_label"],
+            "verticals": verticals,
+        })
+
+    focuses = []
+    for fid, fdata in DILIGENCE_LENS_CATALOG.items():
+        focuses.append({
+            "focus_id": fid,
+            "focus_label": fdata["focus_label"],
+            "verticals": get_subverticals(fid),
+        })
+    return JSONResponse({"focuses": focuses})
+
+
+@router.get("/templates/diligence-lenses")
+async def get_diligence_lenses(request: Request, focus_id: str = "", vertical_id: str = ""):
+    """
+    Returns the list of diligence lenses for a given focus_id + vertical_id pair.
+    No auth required. Returns {"lenses": []} for unknown combinations — never 404.
+    Returns 400 if either param is missing.
+    """
+    if not focus_id or not vertical_id:
+        return JSONResponse(
+            {"error": "focus_id and vertical_id are required"},
+            status_code=400,
+        )
+    from web.diligence_lens_defaults import get_lenses
+    lenses = get_lenses(focus_id, vertical_id)
+    return JSONResponse({"focus_id": focus_id, "vertical_id": vertical_id, "lenses": lenses})
+
+
+@router.post("/templates/guided-setup", status_code=201)
+async def guided_setup(request: Request):
+    """
+    Single composite endpoint for the full 6-step guided flow.
+    Assembles a TemplateConfig from stage, tech_stack, focus_category,
+    sub_vertical, diligence lens selections, framework, and tone, then saves it.
+    Auth required.
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+    stage = body.get("stage", "")
+    if not stage:
+        return JSONResponse({"error": "stage is required"}, status_code=400)
+
+    tech_stack = body.get("tech_stack") or []
+    focus_category = body.get("focus_category") or ""
+    sub_vertical = body.get("sub_vertical") or ""
+    diligence_lens_ids = body.get("diligence_lens_ids") or []
+    framework_param = body.get("framework", None)
+    tone = body.get("tone") or "neutral_analytical"
+
+    if tone not in ("neutral_analytical", "direct", "conservative"):
+        return JSONResponse(
+            {"error": f"Invalid tone '{tone}'. Must be neutral_analytical, direct, or conservative."},
+            status_code=400,
+        )
+
+    try:
+        from web.diligence_lens_defaults import merge_emphasis
+        from web.framework_presets import build_framework_config
+
+        # Step 1: sections for context (drives section composition)
+        sections_defns = get_sections_for_context(tech_stack=tech_stack, stage=stage)
+
+        # Step 2: best-match base template
+        focus_for_lookup = tech_stack[0] if tech_stack else focus_category
+        base_row = await get_default_template(stage=stage, focus=focus_for_lookup)
+
+        if base_row:
+            base_config = TemplateConfig(**json.loads(base_row["config"]))
+        else:
+            # No matching system template — build from sections_defns
+            sections = [
+                SectionConfig(section_id=sid, order=i + 1)
+                for i, sid in enumerate(sections_defns.keys())
+            ]
+            if not sections:
+                return JSONResponse(
+                    {"error": "No sections found for the given tech_stack and stage."},
+                    status_code=400,
+                )
+            base_config = TemplateConfig(
+                name=f"Guided: {focus_category or stage}",
+                sections=sections,
+            )
+
+        # Step 3: merge emphasis
+        emphasis_dict = merge_emphasis(focus_category, sub_vertical, diligence_lens_ids, stage)
+
+        # Step 4: apply emphasis to matching sections
+        for section in base_config.sections:
+            if section.section_id in emphasis_dict:
+                section.emphasis = emphasis_dict[section.section_id]
+
+        # Step 5: build framework config
+        enabled_sections = base_config.get_enabled_sections()
+        first_section_id = enabled_sections[0].section_id if enabled_sections else ""
+        new_framework = build_framework_config(framework_param, first_section_id)
+        if new_framework is not None:
+            base_config.framework = new_framework
+
+        # Step 6: set tone
+        base_config.output_style.tone = tone
+
+        # Step 7: set guided_route_tags
+        base_config.guided_route_tags = GuidedRouteTags(
+            stage=[stage],
+            focus=tech_stack,
+            verticals=[sub_vertical] if sub_vertical else [],
+            tech_stack=tech_stack,
+            focus_category=focus_category,
+            diligence_lenses=diligence_lens_ids,
+        )
+
+        # Update name and ownership
+        base_config.name = f"Guided: {focus_category or stage}"
+        base_config.created_by = user_email
+
+        # Step 8: save
+        config_dict = base_config.to_versioned_dict()
+        row = await create_template(user_email=user_email, config_dict=config_dict)
+
+        # Step 9: return
+        return JSONResponse({
+            "template_id": row["id"],
+            "estimated_cost": base_config.estimate_token_cost(),
+        }, status_code=201)
+
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except Exception:
+        return JSONResponse({"error": "internal error"}, status_code=500)
+
+
 @router.get("/sections/coming-soon")
 async def get_coming_soon_sections(request: Request, focus: str = ""):
     """
@@ -1592,6 +1762,175 @@ async def estimate_template_cost(request: Request, template_id: str, model: str 
     return JSONResponse(result)
 
 
+@router.get("/templates/{template_id}/versions")
+async def list_template_versions_endpoint(request: Request, template_id: str):
+    """
+    Returns the version history for a template (metadata only, no config).
+    404 if template not found. 403 if not owned by this user (unless system/org).
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    template = await get_template(template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    if not template.get("is_system") and template.get("user_email") != user_email:
+        org_id = template.get("org_id")
+        if not org_id:
+            raise HTTPException(status_code=403, detail="Forbidden.")
+
+    versions = await get_template_versions(template_id)
+    return JSONResponse({
+        "template_id": template_id,
+        "versions": [
+            {
+                "id": v["id"],
+                "version_number": v["version_number"],
+                "changed_by": v["changed_by"],
+                "created_at": v["created_at"],
+            }
+            for v in versions
+        ],
+    })
+
+
+@router.get("/templates/{template_id}/versions/{version_number}")
+async def get_template_version_endpoint(
+    request: Request, template_id: str, version_number: int
+):
+    """
+    Returns a single version including its config dict.
+    404 if template or version not found. Same ownership check as versions list.
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    template = await get_template(template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    if not template.get("is_system") and template.get("user_email") != user_email:
+        org_id = template.get("org_id")
+        if not org_id:
+            raise HTTPException(status_code=403, detail="Forbidden.")
+
+    version = await get_template_version(template_id, version_number)
+    if version is None:
+        raise HTTPException(status_code=404, detail="Version not found.")
+    return JSONResponse({
+        "version_number": version["version_number"],
+        "changed_by": version["changed_by"],
+        "created_at": version["created_at"],
+        "config": version["config"],
+    })
+
+
+@router.post("/templates/{template_id}/versions/{version_number}/restore")
+async def restore_template_version_endpoint(
+    request: Request, template_id: str, version_number: int
+):
+    """
+    Restores a template to a prior version snapshot.
+    403 for system templates or wrong owner. 404 if version not found.
+    Returns the updated live template in the same shape as GET /{template_id}.
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    template = await get_template(template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    if template.get("is_system"):
+        raise HTTPException(status_code=403, detail="Cannot restore a system template.")
+    if template.get("user_email") != user_email:
+        raise HTTPException(status_code=403, detail="Cannot modify another user's template.")
+
+    updated = await restore_template_version(template_id, version_number, user_email)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Version not found.")
+    config = json.loads(updated["config"])
+    return JSONResponse({
+        "template_id": template_id,
+        "is_system": bool(updated.get("is_system")),
+        "config": config,
+    })
+
+
+@router.get("/templates/{template_id}/versions/{version_number}/diff")
+async def diff_template_version_endpoint(
+    request: Request, template_id: str, version_number: int
+):
+    """
+    Field-level diff between a version snapshot and the current live config.
+    Same ownership check as versions list. No third-party diff libraries used.
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    template = await get_template(template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    if not template.get("is_system") and template.get("user_email") != user_email:
+        org_id = template.get("org_id")
+        if not org_id:
+            raise HTTPException(status_code=403, detail="Forbidden.")
+
+    version = await get_template_version(template_id, version_number)
+    if version is None:
+        raise HTTPException(status_code=404, detail="Version not found.")
+
+    live_config = json.loads(template["config"])
+    ver_config = version["config"]
+
+    # Compare top-level scalar fields (exclude "sections" — handled separately)
+    SECTION_FIELDS = {"sections"}
+    NESTED_COMPARE = {"output_style"}
+    changed_fields: list[str] = []
+
+    for key in set(list(live_config.keys()) + list(ver_config.keys())):
+        if key in SECTION_FIELDS:
+            continue
+        live_val = live_config.get(key)
+        ver_val = ver_config.get(key)
+        if live_val == ver_val:
+            continue
+        if key in NESTED_COMPARE and isinstance(live_val, dict) and isinstance(ver_val, dict):
+            for sub_key in set(list(live_val.keys()) + list(ver_val.keys())):
+                if live_val.get(sub_key) != ver_val.get(sub_key):
+                    changed_fields.append(f"{key}.{sub_key}")
+        else:
+            changed_fields.append(key)
+
+    # Compare sections by section_id
+    live_sections = {s["section_id"]: s for s in live_config.get("sections", [])}
+    ver_sections = {s["section_id"]: s for s in ver_config.get("sections", [])}
+    live_ids = set(live_sections)
+    ver_ids = set(ver_sections)
+
+    sections_added = sorted(live_ids - ver_ids)
+    sections_removed = sorted(ver_ids - live_ids)
+    sections_changed: list[dict] = []
+
+    SECTION_COMPARE_FIELDS = ("depth", "emphasis", "enabled", "display_name")
+    for sid in sorted(live_ids & ver_ids):
+        changes = [
+            f
+            for f in SECTION_COMPARE_FIELDS
+            if live_sections[sid].get(f) != ver_sections[sid].get(f)
+        ]
+        if changes:
+            sections_changed.append({"section_id": sid, "changes": changes})
+
+    return JSONResponse({
+        "version_number": version_number,
+        "diff": {
+            "changed_fields": sorted(changed_fields),
+            "sections_added": sections_added,
+            "sections_removed": sections_removed,
+            "sections_changed": sections_changed,
+        },
+    })
+
+
 @router.put("/templates/{template_id}")
 async def update_template_endpoint(request: Request, template_id: str):
     """Update a user-owned template. 403 for system templates or wrong owner."""
@@ -1682,10 +2021,59 @@ async def share_template_endpoint(request: Request, template_id: str):
     if template.get("user_email") != user_email:
         raise HTTPException(status_code=403, detail="Cannot share another user's template.")
 
+    body = await request.json()
+    # Allow explicit {"org_id": null} to remove sharing
+    if "org_id" in body:
+        org_id = body.get("org_id")
+    else:
+        user = await get_user(user_email)
+        org_id = user.get("org_id") if user else None
+        if not org_id:
+            raise HTTPException(status_code=400, detail="User has no org_id set.")
+
+    updated = await set_template_org(template_id, org_id)
+    return JSONResponse(json.loads(updated["config"]))
+
+
+@router.put("/templates/{template_id}/set-default")
+async def set_default_template_endpoint(request: Request, template_id: str):
+    """Mark a user-owned template as the user's default. Clears previous default."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    template = await get_template(template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
+    if template.get("is_system"):
+        raise HTTPException(status_code=403, detail="Cannot set a system template as default.")
+    result = await set_default_template(template_id, user_email)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Template not found or not owned by user.")
+    return JSONResponse(dict(result))
+
+
+@router.put("/templates/{template_id}/set-org-default")
+async def set_org_default_template_endpoint(request: Request, template_id: str):
+    """
+    Store the template_id as org_default_template_id for all users in the same org.
+    Auth required. Returns {"status": "ok", "template_id": str}.
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    template = await get_template(template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found.")
     user = await get_user(user_email)
     org_id = user.get("org_id") if user else None
     if not org_id:
         raise HTTPException(status_code=400, detail="User has no org_id set.")
-
-    updated = await set_template_org(template_id, org_id)
-    return JSONResponse(json.loads(updated["config"]))
+    import aiosqlite
+    from web.config import DB_PATH as _DB_PATH
+    async with aiosqlite.connect(str(_DB_PATH)) as db:
+        await db.execute(
+            "UPDATE users SET org_default_template_id = ? WHERE org_id = ?",
+            (template_id, org_id),
+        )
+        await db.commit()
+    return JSONResponse({"status": "ok", "template_id": template_id})

@@ -228,28 +228,16 @@ def _get_coming_soon(focus: str = "") -> list:
     return results
 
 
-async def test_coming_soon_no_param_returns_all_5_sections():
+async def test_coming_soon_no_param_returns_empty():
+    # All previously coming_soon sections are now active; no coming_soon remain
     results = _get_coming_soon()
-    assert len(results) == 5
-    section_ids = {r["section_id"] for r in results}
-    assert "unit_economics" in section_ids
-    assert "ai_model_architecture" in section_ids
-    assert "product_led_growth" in section_ids
-    assert "saas_metrics" in section_ids
-    assert "developer_ecosystem" in section_ids
+    assert len(results) == 0
 
 
-async def test_coming_soon_focus_software_returns_only_software_applicable():
+async def test_coming_soon_focus_software_returns_empty():
+    # No coming_soon sections exist; endpoint returns empty for any focus
     results = _get_coming_soon(focus="software")
-    for r in results:
-        af = r["applicable_focuses"]
-        assert af == "all" or "software" in af, (
-            f"Section {r['section_id']} returned for focus=software "
-            f"but applicable_focuses={af}"
-        )
-    # ai_model_architecture only has ["ai-ml"] so should be excluded
-    ids = {r["section_id"] for r in results}
-    assert "ai_model_architecture" not in ids
+    assert results == []
 
 
 async def test_coming_soon_focus_hardware_returns_empty():

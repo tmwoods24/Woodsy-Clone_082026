@@ -134,57 +134,129 @@ SECTION_REGISTRY: Dict[str, SectionDefinition] = {
     "unit_economics": SectionDefinition(
         section_id="unit_economics",
         canonical_name="Unit Economics",
-        specialist_prompt_key="Unit Economics",
+        specialist_prompt_key="unit_economics",
         schema_class="UnitEconomics",
         applicable_focuses=["software", "ai-ml", "marketplace"],
         applicable_stages="all",
         category="revenue_model",
-        prompt_status="coming_soon",
-        default_enabled=False,
+        prompt_status="active",
+        default_enabled=True,
     ),
     "ai_model_architecture": SectionDefinition(
         section_id="ai_model_architecture",
         canonical_name="AI Model Architecture",
-        specialist_prompt_key="AI Model Architecture",
+        specialist_prompt_key="ai_model_architecture",
         schema_class="AIModelArchitecture",
         applicable_focuses=["ai-ml"],
         applicable_stages="all",
         category="technology",
-        prompt_status="coming_soon",
-        default_enabled=False,
+        prompt_status="active",
+        default_enabled=True,
     ),
     "product_led_growth": SectionDefinition(
         section_id="product_led_growth",
         canonical_name="Product-Led Growth",
-        specialist_prompt_key="Product-Led Growth",
+        specialist_prompt_key="product_led_growth",
         schema_class="ProductLedGrowth",
         applicable_focuses=["software", "ai-ml", "marketplace"],
         applicable_stages="all",
         category="gtm",
-        prompt_status="coming_soon",
-        default_enabled=False,
+        prompt_status="active",
+        default_enabled=True,
     ),
     "saas_metrics": SectionDefinition(
         section_id="saas_metrics",
         canonical_name="SaaS Metrics",
-        specialist_prompt_key="SaaS Metrics",
+        specialist_prompt_key="saas_metrics",
         schema_class="SaaSMetrics",
         applicable_focuses=["software", "ai-ml"],
         applicable_stages="all",
         category="revenue_model",
-        prompt_status="coming_soon",
-        default_enabled=False,
+        prompt_status="active",
+        default_enabled=True,
     ),
     "developer_ecosystem": SectionDefinition(
         section_id="developer_ecosystem",
         canonical_name="Developer Ecosystem",
-        specialist_prompt_key="Developer Ecosystem",
+        specialist_prompt_key="developer_ecosystem",
         schema_class="DeveloperEcosystem",
         applicable_focuses=["software", "ai-ml"],
         applicable_stages="all",
         category="gtm",
-        prompt_status="coming_soon",
-        default_enabled=False,
+        prompt_status="active",
+        default_enabled=True,
+    ),
+
+    # ── Focus-specific variants ───────────────────────────────────────────────
+    # These replace the generic product_technology / business_model / gtm_strategy
+    # entries for software and ai-ml focuses. The generic entries remain as the
+    # hardtech/hardware defaults for focuses without a specific variant.
+
+    "product_technology__saas": SectionDefinition(
+        section_id="product_technology__saas",
+        canonical_name="Product & Technology",
+        specialist_prompt_key="product_technology__saas",
+        schema_class="ProductTechnologySaaS",
+        applicable_focuses=["software"],
+        applicable_stages="all",
+        category="technology",
+        prompt_status="active",
+        default_enabled=True,
+    ),
+    "product_technology__ai": SectionDefinition(
+        section_id="product_technology__ai",
+        canonical_name="Product & Technology",
+        specialist_prompt_key="product_technology__ai",
+        schema_class="ProductTechnologyAI",
+        applicable_focuses=["ai-ml"],
+        applicable_stages="all",
+        category="technology",
+        prompt_status="active",
+        default_enabled=True,
+    ),
+    "business_model__saas": SectionDefinition(
+        section_id="business_model__saas",
+        canonical_name="Business Model",
+        specialist_prompt_key="business_model__saas",
+        schema_class="BusinessModelSaaS",
+        applicable_focuses=["software"],
+        applicable_stages="all",
+        category="revenue_model",
+        prompt_status="active",
+        default_enabled=True,
+    ),
+    "business_model__ai": SectionDefinition(
+        section_id="business_model__ai",
+        canonical_name="Business Model",
+        specialist_prompt_key="business_model__ai",
+        schema_class="BusinessModelAI",
+        applicable_focuses=["ai-ml"],
+        applicable_stages="all",
+        category="revenue_model",
+        prompt_status="active",
+        default_enabled=True,
+    ),
+    "gtm_strategy__saas": SectionDefinition(
+        section_id="gtm_strategy__saas",
+        canonical_name="Go-To-Market Strategy",
+        specialist_prompt_key="gtm_strategy__saas",
+        schema_class="GTMStrategySaaS",
+        applicable_focuses=["software"],
+        applicable_stages="all",
+        category="gtm",
+        prompt_status="active",
+        default_enabled=True,
+    ),
+    "gtm_strategy__ai": SectionDefinition(
+        section_id="gtm_strategy__ai",
+        canonical_name="Go-To-Market Strategy",
+        specialist_prompt_key="gtm_strategy__ai",
+        schema_class="GTMStrategyAI",
+        applicable_focuses=["ai-ml"],
+        applicable_stages="all",
+        category="gtm",
+        prompt_status="active",
+        default_enabled=True,
     ),
 }
 
@@ -229,7 +301,11 @@ def get_all_sections() -> Dict[str, SectionDefinition]:
     return result
 
 
-def get_sections_for_context(focus: str, stage: str) -> Dict[str, SectionDefinition]:
+def get_sections_for_context(
+    focus: str = "",
+    stage: str = "",
+    tech_stack: list[str] | None = None,
+) -> Dict[str, SectionDefinition]:
     """
     Returns active sections applicable to the given focus and stage.
 
@@ -238,9 +314,34 @@ def get_sections_for_context(focus: str, stage: str) -> Dict[str, SectionDefinit
       - Its applicable_stages is "all" OR stage is in applicable_stages
       - Its prompt_status is "active"
 
+    When tech_stack is provided (non-None, non-empty), returns the union of
+    sections across all values in tech_stack using the existing focus-matching
+    logic. A section is included if any item in tech_stack matches its
+    applicable_focuses, or if applicable_focuses == "all". Deduplicates by
+    section_id, preserving first-encountered order.
+
     Focus and stage are free-form strings. Novel values (e.g. "fintech") return
     all "all"-tagged sections until specialized sections are registered for them.
+    The existing single-focus call signature continues to work unchanged.
     """
+    if tech_stack:
+        result: Dict[str, SectionDefinition] = {}
+        for focus_item in tech_stack:
+            for k, v in get_all_sections().items():
+                if k in result:
+                    continue
+                if v.prompt_status != "active":
+                    continue
+                focus_match = v.applicable_focuses == "all" or (
+                    isinstance(v.applicable_focuses, list) and focus_item in v.applicable_focuses
+                )
+                stage_match = v.applicable_stages == "all" or (
+                    isinstance(v.applicable_stages, list) and stage in v.applicable_stages
+                )
+                if focus_match and stage_match:
+                    result[k] = v
+        return result
+
     result = {}
     for k, v in get_all_sections().items():
         if v.prompt_status != "active":

@@ -519,6 +519,293 @@ class InvestmentFit(BaseModel):
 
 
 # =============================================================================
+# UNIT ECONOMICS
+# =============================================================================
+
+class UnitEconomics(BaseModel):
+    """
+    Unit Economics
+    Purpose: Assess per-unit profitability and the scalability of the business model.
+    """
+    revenue_per_unit: Optional[str] = Field(default=None, description="Average revenue per customer/unit/transaction")
+    cogs_per_unit: Optional[str] = Field(default=None, description="Cost of goods sold per unit")
+    gross_margin_pct: Optional[str] = Field(default=None, description="Gross margin percentage")
+    cac: Optional[str] = Field(default=None, description="Customer acquisition cost with methodology note")
+    ltv: Optional[str] = Field(default=None, description="Customer lifetime value with methodology note")
+    ltv_cac_ratio: Optional[str] = Field(default=None, description="Calculated ratio and whether it is healthy for this business type")
+    payback_period_months: Optional[str] = Field(default=None, description="Months to recover CAC")
+    contribution_margin: Optional[str] = Field(default=None, description="Per-unit contribution after variable costs")
+    burn_per_new_customer: Optional[str] = Field(default=None, description="Fully-loaded cost to acquire and onboard one customer")
+    at_scale_margin_thesis: Optional[str] = Field(default=None, description="What the unit economics look like at scale (narrative)")
+    current_cohort_data: Optional[str] = Field(default=None, description="What cohort data exists, if any")
+    unit_economics_risk: Optional[str] = Field(default=None, description="Key risks to the unit economics model")
+    summary: str
+    discrepancies: List[str] = Field(default_factory=list, description="Contradictions between company-provided materials and diligence research/third-party sources. State both claims with their sources.")
+    citations: List[Citation] = Field(default_factory=list)
+
+
+# =============================================================================
+# AI MODEL ARCHITECTURE
+# =============================================================================
+
+class AiModelArchitecture(BaseModel):
+    """
+    AI Model Architecture
+    Purpose: Evaluate the technical AI/ML foundation and defensibility of an AI product.
+    """
+    model_type: Optional[str] = Field(default=None, description="Foundation model, fine-tuned, proprietary, ensemble, RAG-based, etc.")
+    training_data_description: Optional[str] = Field(default=None, description="What data was used, how sourced, proprietary vs public")
+    training_data_defensibility: Optional[str] = Field(default=None, description="How defensible is the data advantage")
+    model_performance_claims: Optional[str] = Field(default=None, description="Stated performance benchmarks with evidence quality")
+    inference_cost_per_query: Optional[str] = Field(default=None, description="Cost to run one inference, and trajectory")
+    inference_latency: Optional[str] = Field(default=None, description="Response time and whether it meets use case requirements")
+    compute_dependency: Optional[str] = Field(default=None, description="GPU/cloud dependency, vendor concentration risk")
+    fine_tuning_approach: Optional[str] = Field(default=None, description="How the model is customized for the use case")
+    hallucination_mitigation: Optional[str] = Field(default=None, description="What guardrails exist")
+    model_improvement_flywheel: Optional[str] = Field(default=None, description="How the model gets better over time with usage")
+    build_vs_buy_logic: Optional[str] = Field(default=None, description="Why build proprietary vs use existing foundation models")
+    technical_moat_assessment: Optional[str] = Field(default=None, description="Where the defensibility actually lives (data, fine-tuning, infra, etc.)")
+    open_source_risk: Optional[str] = Field(default=None, description="Exposure to open-source models commoditizing the approach")
+    summary: str
+    discrepancies: List[str] = Field(default_factory=list, description="Contradictions between company-provided materials and diligence research/third-party sources. State both claims with their sources.")
+    citations: List[Citation] = Field(default_factory=list)
+
+
+# =============================================================================
+# PRODUCT-LED GROWTH
+# =============================================================================
+
+class ProductLedGrowth(BaseModel):
+    """
+    Product-Led Growth
+    Purpose: Evaluate the PLG motion and whether it can drive sustainable, capital-efficient growth.
+    """
+    plg_motion_description: Optional[str] = Field(default=None, description="How users discover, activate, and expand without sales")
+    activation_rate: Optional[str] = Field(default=None, description="% of signups that reach the aha moment, what that moment is")
+    time_to_value: Optional[str] = Field(default=None, description="How long from signup to first value realization")
+    viral_coefficient: Optional[str] = Field(default=None, description="K-factor or equivalent, evidence for it")
+    product_qualified_leads: Optional[str] = Field(default=None, description="How PQLs are defined and what the conversion rate is")
+    expansion_revenue_mechanism: Optional[str] = Field(default=None, description="How users naturally expand usage and spend")
+    free_to_paid_conversion: Optional[str] = Field(default=None, description="Conversion rate and what triggers the upgrade")
+    self_serve_vs_assisted: Optional[str] = Field(default=None, description="What portion of revenue is fully self-serve vs sales-assisted")
+    bottoms_up_adoption_evidence: Optional[str] = Field(default=None, description="Evidence of organic adoption within organizations")
+    champion_to_enterprise_path: Optional[str] = Field(default=None, description="How individual/team adoption converts to enterprise contracts")
+    nrr_from_plg: Optional[str] = Field(default=None, description="Net revenue retention driven by PLG motion")
+    plg_limiting_factors: Optional[str] = Field(default=None, description="What constrains the PLG flywheel (product complexity, compliance requirements, etc.)")
+    summary: str
+    discrepancies: List[str] = Field(default_factory=list, description="Contradictions between company-provided materials and diligence research/third-party sources. State both claims with their sources.")
+    citations: List[Citation] = Field(default_factory=list)
+
+
+# =============================================================================
+# SAAS METRICS
+# =============================================================================
+
+class SaasMetrics(BaseModel):
+    """
+    SaaS Metrics
+    Purpose: Evaluate SaaS business health through unit-level financial and operational KPIs.
+    """
+    arr: Optional[str] = Field(default=None, description="Annual recurring revenue, current and growth rate")
+    mrr: Optional[str] = Field(default=None, description="Monthly recurring revenue with month-over-month trajectory")
+    arr_growth_rate_yoy: Optional[str] = Field(default=None, description="Year-over-year growth rate")
+    net_revenue_retention: Optional[str] = Field(default=None, description="NRR/NDR percentage and what drives it")
+    gross_revenue_retention: Optional[str] = Field(default=None, description="Logo retention / churn rate")
+    logo_churn_rate: Optional[str] = Field(default=None, description="Customer count churn")
+    arpu: Optional[str] = Field(default=None, description="Average revenue per user/account, segmented if meaningful")
+    acv: Optional[str] = Field(default=None, description="Average contract value")
+    magic_number: Optional[str] = Field(default=None, description="Sales efficiency ratio (new ARR / S&M spend)")
+    cac_payback_months: Optional[str] = Field(default=None, description="Months to payback CAC from gross margin")
+    rule_of_40: Optional[str] = Field(default=None, description="Growth rate + FCF margin")
+    pipeline_coverage: Optional[str] = Field(default=None, description="Sales pipeline vs ARR target")
+    expansion_arr: Optional[str] = Field(default=None, description="ARR from upsell/cross-sell vs new logo")
+    cohort_retention_shape: Optional[str] = Field(default=None, description="What the retention curve looks like over time")
+    benchmarking_note: Optional[str] = Field(default=None, description="How these metrics compare to stage-appropriate benchmarks")
+    summary: str
+    discrepancies: List[str] = Field(default_factory=list, description="Contradictions between company-provided materials and diligence research/third-party sources. State both claims with their sources.")
+    citations: List[Citation] = Field(default_factory=list)
+
+
+# =============================================================================
+# DEVELOPER ECOSYSTEM
+# =============================================================================
+
+class DeveloperEcosystem(BaseModel):
+    """
+    Developer Ecosystem
+    Purpose: Assess the depth, health, and defensibility of a developer platform or API business.
+    """
+    api_design_quality: Optional[str] = Field(default=None, description="REST/GraphQL/SDK quality, documentation completeness, versioning")
+    sdk_availability: Optional[str] = Field(default=None, description="Which languages/platforms have SDKs, maintenance status")
+    developer_onboarding_time: Optional[str] = Field(default=None, description="Time from signup to first successful API call or integration")
+    api_call_volume: Optional[str] = Field(default=None, description="Current volume and growth trajectory")
+    integration_depth: Optional[str] = Field(default=None, description="How deeply integrated are developers (shallow API calls vs deep workflow dependency)")
+    marketplace_or_app_store: Optional[str] = Field(default=None, description="Whether a third-party app ecosystem exists")
+    community_size_and_health: Optional[str] = Field(default=None, description="GitHub stars, Discord/Slack members, Stack Overflow activity, contribution rate")
+    developer_nps: Optional[str] = Field(default=None, description="Developer satisfaction signal if available")
+    documentation_quality: Optional[str] = Field(default=None, description="Completeness, accuracy, example coverage")
+    rate_limiting_and_pricing: Optional[str] = Field(default=None, description="How API pricing works at scale, whether it is developer-friendly")
+    enterprise_developer_adoption: Optional[str] = Field(default=None, description="Evidence of adoption within enterprise engineering orgs")
+    competitive_developer_experience: Optional[str] = Field(default=None, description="How the DX compares to alternatives")
+    ecosystem_lock_in: Optional[str] = Field(default=None, description="How locked in are developers once integrated")
+    summary: str
+    discrepancies: List[str] = Field(default_factory=list, description="Contradictions between company-provided materials and diligence research/third-party sources. State both claims with their sources.")
+    citations: List[Citation] = Field(default_factory=list)
+
+
+# =============================================================================
+# PRODUCT & TECHNOLOGY — FOCUS-SPECIFIC VARIANTS
+# =============================================================================
+
+class ProductTechnologySaaS(BaseModel):
+    """
+    Product & Technology (SaaS)
+    Purpose: Assess the software product's architecture, differentiation, and scalability.
+    Use for software/SaaS companies. For hardware/hardtech companies, use ProductTechnology.
+    """
+    product_description: str = Field(description="What the software does")
+    technical_architecture: Optional[str] = Field(default=None, description="Stack overview, build vs buy decisions, infra approach")
+    product_differentiation: Optional[str] = Field(default=None, description="What is genuinely novel vs table stakes")
+    feature_completeness: Optional[str] = Field(default=None, description="How complete is the product for the target ICP today")
+    technical_debt_assessment: Optional[str] = Field(default=None, description="Known technical debt and how it affects velocity")
+    scalability_architecture: Optional[str] = Field(default=None, description="How the system scales with load")
+    security_and_compliance_posture: Optional[str] = Field(default=None, description="SOC2, GDPR, HIPAA status as relevant")
+    integration_ecosystem: Optional[str] = Field(default=None, description="What the product integrates with natively")
+    product_velocity: Optional[str] = Field(default=None, description="Shipping cadence, engineering team size relative to product scope")
+    api_and_platform_potential: Optional[str] = Field(default=None, description="Whether the product can become a platform")
+    performance_benchmarks: Optional[str] = Field(default=None, description="Relevant performance claims with evidence")
+    still_unproven: List[str] = Field(default_factory=list, description="What is still unproven in the product")
+    summary: str
+    discrepancies: List[str] = Field(default_factory=list, description="Contradictions between company-provided materials and diligence research/third-party sources. State both claims with their sources.")
+    citations: List[Citation] = Field(default_factory=list)
+
+
+class ProductTechnologyAI(BaseModel):
+    """
+    Product & Technology (AI/ML)
+    Purpose: Assess the AI product's technical foundation, accuracy, and defensibility.
+    Use for AI/ML companies. For hardware/hardtech companies, use ProductTechnology.
+    """
+    product_description: str = Field(description="What the AI product does")
+    ai_core_capability: Optional[str] = Field(default=None, description="What the AI actually does in the product")
+    model_approach: Optional[str] = Field(default=None, description="Model type, training approach, and architecture summary")
+    training_data_advantage: Optional[str] = Field(default=None, description="Whether there is a proprietary data advantage")
+    accuracy_and_reliability: Optional[str] = Field(default=None, description="How accurate/reliable is the AI output for the use case")
+    human_in_the_loop: Optional[str] = Field(default=None, description="Where humans are in the workflow and why")
+    output_validation: Optional[str] = Field(default=None, description="How wrong outputs are caught and handled")
+    improvement_trajectory: Optional[str] = Field(default=None, description="How the product gets better over time")
+    technical_architecture: Optional[str] = Field(default=None, description="Underlying stack and infra")
+    scalability_and_inference_cost: Optional[str] = Field(default=None, description="Cost to serve at scale")
+    security_and_compliance_posture: Optional[str] = Field(default=None, description="SOC2, GDPR, HIPAA, and AI-specific compliance status")
+    competitive_technical_differentiation: Optional[str] = Field(default=None, description="What competitors cannot easily replicate")
+    still_unproven: List[str] = Field(default_factory=list, description="What is still unproven in the product")
+    summary: str
+    discrepancies: List[str] = Field(default_factory=list, description="Contradictions between company-provided materials and diligence research/third-party sources. State both claims with their sources.")
+    citations: List[Citation] = Field(default_factory=list)
+
+
+# =============================================================================
+# BUSINESS MODEL — FOCUS-SPECIFIC VARIANTS
+# =============================================================================
+
+class BusinessModelSaaS(BaseModel):
+    """
+    Business Model (SaaS)
+    Purpose: Assess SaaS revenue architecture, margin structure, and path to profitability.
+    Use for software/SaaS companies. For hardware/hardtech companies, use BusinessModel.
+    """
+    revenue_model_type: Literal["usage_based", "seat_based", "tiered", "flat_rate", "hybrid", "marketplace_take_rate"] = Field(description="SaaS revenue model type")
+    arr_or_mrr: Optional[str] = Field(default=None, description="Current ARR/MRR")
+    pricing_structure: Optional[str] = Field(default=None, description="How pricing tiers work")
+    average_contract_value: Optional[str] = Field(default=None, description="ACV and whether skewing enterprise vs SMB")
+    gross_margin_pct: Optional[str] = Field(default=None, description="SaaS gross margin")
+    hosting_and_infra_costs: Optional[str] = Field(default=None, description="COGS breakdown for SaaS")
+    customer_success_costs: Optional[str] = Field(default=None, description="CS/support cost as % of revenue")
+    revenue_expansion_mechanism: Optional[str] = Field(default=None, description="How existing customers grow spend")
+    contraction_and_churn_risk: Optional[str] = Field(default=None, description="What causes downgrades and churn")
+    billing_and_collections: Optional[str] = Field(default=None, description="Annual vs monthly, payment terms, collections risk")
+    freemium_or_free_trial: Optional[str] = Field(default=None, description="Whether free tier exists and conversion economics")
+    capital_intensity: Optional[str] = Field(default=None, description="Low for pure SaaS unless heavy infra")
+    path_to_profitability: Optional[str] = Field(default=None, description="At what ARR/scale does this become profitable")
+    summary: str
+    discrepancies: List[str] = Field(default_factory=list, description="Contradictions between company-provided materials and diligence research/third-party sources. State both claims with their sources.")
+    citations: List[Citation] = Field(default_factory=list)
+
+
+class BusinessModelAI(BaseModel):
+    """
+    Business Model (AI/ML)
+    Purpose: Assess AI revenue architecture including compute cost dynamics and commoditization risk.
+    Use for AI/ML companies. For hardware/hardtech companies, use BusinessModel.
+    """
+    revenue_model_type: Literal["api_usage", "seat_based", "outcome_based", "saas_plus_services", "licensing", "hybrid"] = Field(description="AI revenue model type")
+    usage_based_economics: Optional[str] = Field(default=None, description="How usage pricing works and unit economics per API call or inference")
+    gross_margin_pct: Optional[str] = Field(default=None, description="AI gross margins, often lower due to compute costs")
+    compute_cost_as_pct_revenue: Optional[str] = Field(default=None, description="GPU/inference costs as % of revenue, trajectory")
+    model_improvement_cost: Optional[str] = Field(default=None, description="Ongoing training and fine-tuning cost")
+    pricing_power_vs_commoditization: Optional[str] = Field(default=None, description="Risk that AI pricing compresses as models commoditize")
+    services_dependency: Optional[str] = Field(default=None, description="How much revenue requires human services layer")
+    enterprise_vs_api_mix: Optional[str] = Field(default=None, description="Breakdown of enterprise contracts vs developer API usage")
+    expansion_mechanism: Optional[str] = Field(default=None, description="How existing customers grow spend")
+    path_to_profitability: Optional[str] = Field(default=None, description="At what scale and after what cost reductions does this become profitable")
+    summary: str
+    discrepancies: List[str] = Field(default_factory=list, description="Contradictions between company-provided materials and diligence research/third-party sources. State both claims with their sources.")
+    citations: List[Citation] = Field(default_factory=list)
+
+
+# =============================================================================
+# GO-TO-MARKET STRATEGY — FOCUS-SPECIFIC VARIANTS
+# =============================================================================
+
+class GTMStrategySaaS(BaseModel):
+    """
+    Go-To-Market Strategy (SaaS)
+    Purpose: Assess SaaS sales motion, expansion playbook, and go-to-market efficiency.
+    Use for software/SaaS companies. For hardware/hardtech companies, use GTMStrategy.
+    """
+    sales_motion: Literal["self_serve", "inside_sales", "field_sales", "channel", "plg_assisted", "hybrid"] = Field(description="Primary sales motion")
+    icp_definition: Optional[str] = Field(default=None, description="Ideal customer profile with firmographic and behavioral detail")
+    first_buyer: Optional[str] = Field(default=None, description="Who signs the check and why them first")
+    sales_cycle_length: Optional[str] = Field(default=None, description="Typical days from first touch to close, by segment")
+    acs_and_payback: Optional[str] = Field(default=None, description="Acquisition cost structure and payback")
+    inbound_vs_outbound_mix: Optional[str] = Field(default=None, description="Lead source breakdown")
+    product_led_component: Optional[str] = Field(default=None, description="Role of product in the sales motion")
+    customer_success_model: Optional[str] = Field(default=None, description="How CS is structured, CSM ratio")
+    expansion_playbook: Optional[str] = Field(default=None, description="How accounts grow after initial sale")
+    channel_partnerships: Optional[str] = Field(default=None, description="Reseller, integration, or marketplace partnerships")
+    marketing_strategy: Optional[str] = Field(default=None, description="Content, SEO, paid, events — what is working")
+    competitive_displacement_approach: Optional[str] = Field(default=None, description="How they take customers from incumbents")
+    enterprise_readiness: Optional[str] = Field(default=None, description="Security review, procurement process, MSA/DPA availability")
+    summary: str
+    discrepancies: List[str] = Field(default_factory=list, description="Contradictions between company-provided materials and diligence research/third-party sources. State both claims with their sources.")
+    citations: List[Citation] = Field(default_factory=list)
+
+
+class GTMStrategyAI(BaseModel):
+    """
+    Go-To-Market Strategy (AI/ML)
+    Purpose: Assess AI product GTM including developer-first distribution and enterprise trust requirements.
+    Use for AI/ML companies. For hardware/hardtech companies, use GTMStrategy.
+    """
+    sales_motion: Literal["self_serve", "inside_sales", "field_sales", "channel", "plg_assisted", "hybrid"] = Field(description="Primary sales motion")
+    developer_vs_business_buyer: Optional[str] = Field(default=None, description="Who actually champions the purchase")
+    bottoms_up_vs_topdown: Optional[str] = Field(default=None, description="Whether adoption starts with developers or executive buyers")
+    api_first_distribution: Optional[str] = Field(default=None, description="How the API/developer channel works")
+    proof_of_value_approach: Optional[str] = Field(default=None, description="How they demonstrate ROI before purchase (POCs, pilots, benchmarks)")
+    integration_and_implementation: Optional[str] = Field(default=None, description="How complex is deployment, who does it")
+    trust_and_explainability_sales_requirement: Optional[str] = Field(default=None, description="Whether buyers require explainability or audit trails")
+    compliance_gating: Optional[str] = Field(default=None, description="Legal/compliance reviews that gate enterprise deals")
+    partnership_with_foundation_model_providers: Optional[str] = Field(default=None, description="AWS/Azure/GCP marketplace, OpenAI plugins, etc.")
+    icp_definition: Optional[str] = Field(default=None, description="Ideal customer profile with firmographic and behavioral detail")
+    sales_cycle_length: Optional[str] = Field(default=None, description="Typical days from first touch to close, by segment")
+    expansion_mechanism: Optional[str] = Field(default=None, description="How accounts grow after initial sale")
+    competitive_displacement_approach: Optional[str] = Field(default=None, description="How they take customers from incumbents")
+    summary: str
+    discrepancies: List[str] = Field(default_factory=list, description="Contradictions between company-provided materials and diligence research/third-party sources. State both claims with their sources.")
+    citations: List[Citation] = Field(default_factory=list)
+
+
+# =============================================================================
 # SYNTHESIS LAYER SCHEMAS
 # =============================================================================
 

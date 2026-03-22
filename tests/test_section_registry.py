@@ -18,7 +18,7 @@ from web.section_registry import (
 from specialist_prompts import SPECIALIST_PROMPTS
 
 
-ACTIVE_IDS = {
+UNIVERSAL_IDS = {
     "executive_summary",
     "management_team",
     "market_opportunity",
@@ -31,35 +31,53 @@ ACTIVE_IDS = {
     "risks_open_questions",
 }
 
-COMING_SOON_IDS = {
+# Sections active for software focus (universal + software-applicable + __saas variants)
+SOFTWARE_IDS = UNIVERSAL_IDS | {
+    "unit_economics",
+    "product_led_growth",
+    "saas_metrics",
+    "developer_ecosystem",
+    "product_technology__saas",
+    "business_model__saas",
+    "gtm_strategy__saas",
+}
+
+# Sections active for ai-ml focus (universal + ai-ml-applicable + __ai variants)
+AI_ML_IDS = UNIVERSAL_IDS | {
     "unit_economics",
     "ai_model_architecture",
     "product_led_growth",
     "saas_metrics",
     "developer_ecosystem",
+    "product_technology__ai",
+    "business_model__ai",
+    "gtm_strategy__ai",
 }
 
 
-# ── T1: All 10 current section_ids present with prompt_status == "active" ────
+# ── T1: All 10 universal section_ids present with prompt_status == "active" ───
 
-def test_all_active_section_ids_present():
-    for sid in ACTIVE_IDS:
+def test_all_universal_section_ids_present():
+    for sid in UNIVERSAL_IDS:
         assert sid in SECTION_REGISTRY, f"Missing section_id: {sid}"
         assert SECTION_REGISTRY[sid].prompt_status == "active"
 
 
-# ── T2: get_active_sections() excludes all coming_soon entries ────────────────
+# ── T2: Formerly coming_soon sections are now active ─────────────────────────
 
-def test_get_active_sections_excludes_coming_soon():
+def test_formerly_coming_soon_sections_are_now_active():
     active = get_active_sections()
-    for sid in COMING_SOON_IDS:
-        assert sid not in active, f"coming_soon section appeared in active: {sid}"
+    for sid in {"unit_economics", "ai_model_architecture", "product_led_growth",
+                "saas_metrics", "developer_ecosystem"}:
+        assert sid in active, f"Expected {sid} to be active"
+        assert active[sid].prompt_status == "active"
 
 
-# ── T3: get_active_sections() returns exactly 10 entries ─────────────────────
+# ── T3: get_active_sections() returns 21 entries ─────────────────────────────
+#    10 universal + 5 formerly coming_soon + 6 focus-specific variants
 
 def test_get_active_sections_count():
-    assert len(get_active_sections()) == 10
+    assert len(get_active_sections()) == 21
 
 
 # ── T4: All active specialist_prompt_keys match SPECIALIST_PROMPTS keys ───────
@@ -73,21 +91,23 @@ def test_active_specialist_prompt_keys_match():
     )
 
 
-# ── T5: get_sections_for_focus("hardware") returns all 10 active sections ─────
+# ── T5: get_sections_for_focus("hardware") returns the 10 universal sections ──
 
 def test_get_sections_for_focus_hardware():
     result = get_sections_for_focus("hardware")
     assert len(result) == 10
-    assert set(result.keys()) == ACTIVE_IDS
+    assert set(result.keys()) == UNIVERSAL_IDS
 
 
-# ── T6: get_sections_for_focus("ai-ml") returns 10 active sections ────────────
-#    coming_soon entries excluded even when focus matches
+# ── T6: get_sections_for_focus("ai-ml") returns 18 sections ──────────────────
+#    10 universal + 5 ai-ml-applicable + 3 __ai variants
 
-def test_get_sections_for_focus_ai_ml_excludes_coming_soon():
+def test_get_sections_for_focus_ai_ml():
     result = get_sections_for_focus("ai-ml")
-    assert len(result) == 10
-    for sid in COMING_SOON_IDS:
+    assert len(result) == 18
+    assert set(result.keys()) == AI_ML_IDS
+    # software-only variants must not appear
+    for sid in {"product_technology__saas", "business_model__saas", "gtm_strategy__saas"}:
         assert sid not in result
 
 
@@ -107,11 +127,18 @@ def test_get_section_nonexistent_returns_none():
     assert get_section("nonexistent_id") is None
 
 
-# ── T9: No two entries share the same canonical_name ─────────────────────────
+# ── T9: Universal sections have unique canonical names ───────────────────────
+#    Focus-specific variants intentionally share canonical_names with their base
+#    sections (e.g., "Product & Technology" for both product_technology and
+#    product_technology__saas). Uniqueness is only enforced among universal sections.
 
-def test_canonical_names_are_unique():
-    names = [v.canonical_name for v in SECTION_REGISTRY.values()]
-    assert len(names) == len(set(names)), "Duplicate canonical_name found in SECTION_REGISTRY"
+def test_universal_sections_have_unique_canonical_names():
+    universal = {k: v for k, v in SECTION_REGISTRY.items()
+                 if v.applicable_focuses == "all"}
+    names = [v.canonical_name for v in universal.values()]
+    assert len(names) == len(set(names)), (
+        "Duplicate canonical_name found among universal sections"
+    )
 
 
 # ── T10: No two entries share the same section_id ────────────────────────────
@@ -127,7 +154,7 @@ def test_get_sections_for_context_novel_vertical():
     """A novel vertical like 'fintech' should return all 'all'-tagged active sections."""
     result = get_sections_for_context(focus="fintech", stage="pre-seed")
     assert len(result) == 10
-    assert set(result.keys()) == ACTIVE_IDS
+    assert set(result.keys()) == UNIVERSAL_IDS
 
 
 def test_get_sections_for_context_novel_stage():

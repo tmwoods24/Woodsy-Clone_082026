@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>My Templates — Woodsy</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+.tl-shell { min-height:100vh; background:#f5f6f8; }
+.tl-topbar {
+  background:#1a1a2e; color:#fff; height:56px;
+  display:flex; align-items:center; justify-content:space-between;
+  padding:0 2rem;
+}
+.tl-topbar .brand { font-weight:700; font-size:1.1rem; }
+.tl-topbar .nav-links { display:flex; align-items:center; gap:1.5rem; }
+.tl-topbar .nav-links a { color:#cbd5e1; font-size:0.9rem; text-decoration:none; }
+.tl-topbar .nav-links a:hover { color:#fff; }
+.tl-content { max-width:1040px; margin:0 auto; padding:2.5rem 1.5rem; }
+.tl-toolbar {
+  display:flex; align-items:center; justify-content:space-between;
+  margin-bottom:1.75rem; gap:1rem; flex-wrap:wrap;
+}
+.tl-toolbar h1 { font-size:1.5rem; font-weight:700; color:#1a1a2e; margin:0; }
+.tl-toolbar-right { display:flex; align-items:center; gap:0.75rem; }
+.tl-search {
+  border:1px solid #e2e8f0; border-radius:8px;
+  padding:0.5rem 0.75rem; font-size:0.9rem; width:220px;
+  background:#fff; outline:none;
+}
+.tl-search:focus { border-color:#2563eb; }
+.btn-new {
+  background:#2563eb; color:#fff; border:none; border-radius:8px;
+  padding:0.5rem 1rem; font-size:0.875rem; font-weight:600;
+  cursor:pointer; text-decoration:none; white-space:nowrap;
+}
+.btn-new:hover { background:#1d4ed8; }
+.tl-filters { display:flex; align-items:center; gap:0.5rem; margin-bottom:1.5rem; flex-wrap:wrap; }
+.filter-chip {
+  border:1px solid #e2e8f0; background:#fff; border-radius:999px;
+  padding:0.3rem 0.85rem; font-size:0.8rem; cursor:pointer; color:#64748b;
+  transition:background 0.1s, border-color 0.1s, color 0.1s;
+}
+.filter-chip.active { background:#eff6ff; border-color:#93c5fd; color:#1d4ed8; font-weight:600; }
+.filter-chip:hover:not(.active) { border-color:#94a3b8; color:#334155; }
+.tl-grid {
+  display:grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap:1.25rem;
+}
+.tl-card {
+  background:#fff; border:1px solid #e2e8f0; border-radius:12px;
+  padding:1.5rem; display:flex; flex-direction:column; gap:0.75rem;
+  transition:box-shadow 0.15s, border-color 0.15s;
+}
+.tl-card:hover { box-shadow:0 4px 12px rgba(0,0,0,0.06); border-color:#cbd5e1; }
+.tl-card-header { display:flex; align-items:flex-start; justify-content:space-between; gap:0.5rem; }
+.tl-card-title { font-size:0.95rem; font-weight:700; color:#1a1a2e; margin:0; }
+.tl-card-badges { display:flex; gap:0.4rem; flex-wrap:wrap; margin-top:0.15rem; }
+.badge {
+  font-size:0.7rem; font-weight:600; padding:0.15rem 0.5rem;
+  border-radius:999px; white-space:nowrap;
+}
+.badge-system { background:#f1f5f9; color:#475569; }
+.badge-team { background:#ecfdf5; color:#15803d; }
+.badge-default { background:#fffbeb; color:#b45309; }
+.tl-card-meta { font-size:0.8rem; color:#94a3b8; }
+.tl-card-actions { display:flex; gap:0.5rem; margin-top:0.25rem; }
+.btn-sm {
+  font-size:0.8rem; padding:0.35rem 0.75rem; border-radius:6px;
+  border:1px solid #e2e8f0; background:#fff; cursor:pointer; color:#374151;
+  text-decoration:none;
+  transition:background 0.1s, border-color 0.1s;
+}
+.btn-sm:hover { background:#f8fafc; border-color:#94a3b8; }
+.btn-sm.primary { background:#2563eb; color:#fff; border-color:#2563eb; }
+.btn-sm.primary:hover { background:#1d4ed8; border-color:#1d4ed8; }
+.btn-sm.danger:hover { background:#fef2f2; border-color:#fca5a5; color:#991b1b; }
+.tl-empty {
+  grid-column:1/-1; text-align:center; padding:4rem 2rem; color:#94a3b8;
+}
+.tl-empty p { font-size:0.95rem; margin-bottom:1rem; }
+.tl-loading { grid-column:1/-1; text-align:center; padding:3rem; color:#94a3b8; }
+</style>
+</head>
+<body>
+<div class="tl-shell">
+  <div class="tl-topbar">
+    <span class="brand">Woodsy</span>
+    <div class="nav-links">
+      <a href="/">New Memo</a>
+      <a href="/templates">Templates</a>
+      <a href="/history">History</a>
+    </div>
+  </div>
+  <div class="tl-content">
+    <div class="tl-toolbar">
+      <h1>My Templates</h1>
+      <div class="tl-toolbar-right">
+        <input type="text" class="tl-search" id="searchInput" placeholder="Search templates…">
+        <a href="/templates" class="btn-new">+ New Template</a>
+      </div>
+    </div>
+    <div class="tl-filters" id="filterBar">
+      <button class="filter-chip active" data-filter="all">All</button>
+      <button class="filter-chip" data-filter="mine">Mine</button>
+      <button class="filter-chip" data-filter="team">Team</button>
+      <button class="filter-chip" data-filter="system">System</button>
+    </div>
+    <div class="tl-grid" id="templateGrid">
+      <div class="tl-loading">Loading…</div>
+    </div>
+  </div>
+</div>
+<script>
+let allTemplates = [];
+let activeFilter = 'all';
+let searchTerm = '';
+
+async function loadTemplates() {
+  try {
+    const r = await fetch('/api/templates');
+    if (!r.ok) throw new Error('Failed to load');
+    const data = await r.json();
+    allTemplates = data.templates || [];
+  } catch(e) {
+    document.getElementById('templateGrid').innerHTML =
+      '<div class="tl-empty"><p>Failed to load templates.</p></div>';
+    return;
+  }
+  render();
+}
+
+function render() {
+  const grid = document.getElementById('templateGrid');
+  let items = allTemplates;
+
+  if (activeFilter === 'mine') items = items.filter(t => !t.is_system && !t.org_id);
+  else if (activeFilter === 'team') items = items.filter(t => t.org_id);
+  else if (activeFilter === 'system') items = items.filter(t => t.is_system);
+
+  if (searchTerm) {
+    const q = searchTerm.toLowerCase();
+    items = items.filter(t => (t.name || '').toLowerCase().includes(q));
+  }
+
+  if (!items.length) {
+    grid.innerHTML = '<div class="tl-empty"><p>No templates found.</p>' +
+      '<a href="/templates" class="btn-new">Create one</a></div>';
+    return;
+  }
+
+  grid.innerHTML = items.map(t => renderCard(t)).join('');
+
+  grid.querySelectorAll('.btn-delete').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      if (!confirm('Delete this template?')) return;
+      const r = await fetch(`/api/templates/${id}`, { method: 'DELETE' });
+      if (r.ok) {
+        allTemplates = allTemplates.filter(t => t.id !== id);
+        render();
+      }
+    });
+  });
+
+  grid.querySelectorAll('.btn-set-default').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      const r = await fetch(`/api/templates/${id}/set-default`, { method: 'PUT' });
+      if (r.ok) {
+        allTemplates.forEach(t => t.is_default = t.id === id ? 1 : 0);
+        render();
+      }
+    });
+  });
+}
+
+function renderCard(t) {
+  const config = (typeof t.config === 'string') ? JSON.parse(t.config || '{}') : (t.config || {});
+  const name = config.name || t.name || 'Untitled';
+  const stage = config.stage || '';
+  const focus = config.focus || '';
+  const sectionCount = (config.sections || []).filter(s => s.enabled !== false).length;
+  const lastUsed = t.last_used_at
+    ? 'Used ' + new Date(t.last_used_at).toLocaleDateString()
+    : (t.created_at ? 'Created ' + new Date(t.created_at).toLocaleDateString() : '');
+
+  const badges = [];
+  if (t.is_system) badges.push('<span class="badge badge-system">System</span>');
+  if (t.org_id) badges.push('<span class="badge badge-team">Team</span>');
+  if (t.is_default) badges.push('<span class="badge badge-default">Default</span>');
+
+  const metaParts = [stage, focus, sectionCount ? `${sectionCount} sections` : ''].filter(Boolean);
+
+  return `<div class="tl-card" data-id="${t.id}">
+    <div class="tl-card-header">
+      <div>
+        <p class="tl-card-title">${escHtml(name)}</p>
+        ${badges.length ? '<div class="tl-card-badges">' + badges.join('') + '</div>' : ''}
+      </div>
+    </div>
+    ${metaParts.length ? `<div class="tl-card-meta">${escHtml(metaParts.join(' · '))}</div>` : ''}
+    ${lastUsed ? `<div class="tl-card-meta">${escHtml(lastUsed)}</div>` : ''}
+    <div class="tl-card-actions">
+      <a href="/templates/editor/${t.id}" class="btn-sm primary">Edit</a>
+      ${!t.is_default ? `<button class="btn-sm btn-set-default" data-id="${t.id}">Set default</button>` : ''}
+      ${!t.is_system ? `<button class="btn-sm danger btn-delete" data-id="${t.id}">Delete</button>` : ''}
+    </div>
+  </div>`;
+}
+
+function escHtml(s) {
+  return String(s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+// Filter chips
+document.getElementById('filterBar').addEventListener('click', e => {
+  const chip = e.target.closest('.filter-chip');
+  if (!chip) return;
+  document.querySelectorAll('.filter-chip').forEach(c => c.classList.remove('active'));
+  chip.classList.add('active');
+  activeFilter = chip.dataset.filter;
+  render();
+});
+
+// Debounced search
+let searchTimer;
+document.getElementById('searchInput').addEventListener('input', e => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    searchTerm = e.target.value.trim();
+    render();
+  }, 200);
+});
+
+loadTemplates();
+</script>
+</body>
+</html>

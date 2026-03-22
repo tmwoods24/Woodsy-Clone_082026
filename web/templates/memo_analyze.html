@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Analyze Memo — Woodsy</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+.ma-shell { min-height:100vh; background:#f5f6f8; }
+.ma-topbar {
+  background:#1a1a2e; color:#fff; height:56px;
+  display:flex; align-items:center; justify-content:space-between;
+  padding:0 2rem;
+}
+.ma-topbar .brand { font-weight:700; font-size:1.1rem; }
+.ma-topbar .nav-links { display:flex; align-items:center; gap:1.5rem; }
+.ma-topbar .nav-links a { color:#cbd5e1; font-size:0.9rem; text-decoration:none; }
+.ma-topbar .nav-links a:hover { color:#fff; }
+.ma-content { max-width:640px; margin:3rem auto; padding:0 1.5rem; }
+.ma-header { margin-bottom:2rem; }
+.ma-header h1 { font-size:1.75rem; font-weight:700; color:#1a1a2e; }
+.ma-header p { color:#64748b; margin-top:0.4rem; font-size:0.95rem; }
+.ma-card {
+  background:#fff; border:1px solid #e2e8f0; border-radius:12px;
+  padding:2rem; margin-bottom:1.5rem;
+}
+.drop-zone {
+  border:2px dashed #d1d5db; border-radius:8px;
+  padding:3rem 2rem; text-align:center; cursor:pointer;
+  transition:border-color 0.15s, background 0.15s;
+}
+.drop-zone:hover, .drop-zone.dragover { border-color:#2563eb; background:#eff6ff; }
+.drop-zone .icon { font-size:2.5rem; margin-bottom:0.75rem; }
+.drop-zone p { color:#64748b; font-size:0.95rem; margin:0; }
+.drop-zone strong { color:#1a1a2e; }
+.selected-file {
+  display:none; margin-top:1rem; padding:0.75rem 1rem;
+  background:#f0fdf4; border:1px solid #86efac; border-radius:6px;
+  font-size:0.9rem; color:#166534;
+  display:flex; align-items:center; gap:0.5rem;
+}
+.selected-file.show { display:flex; }
+.error-msg {
+  display:none; margin-top:1rem; padding:0.75rem 1rem;
+  background:#fef2f2; border:1px solid #fca5a5; border-radius:6px;
+  font-size:0.9rem; color:#991b1b;
+}
+.error-msg.show { display:block; }
+.progress-bar-wrap {
+  display:none; margin-top:1rem; background:#e2e8f0;
+  border-radius:6px; height:6px; overflow:hidden;
+}
+.progress-bar-wrap.show { display:block; }
+.progress-bar { height:100%; background:#2563eb; width:0; transition:width 0.3s; }
+.status-msg { margin-top:1rem; font-size:0.9rem; color:#64748b; display:none; }
+.status-msg.show { display:block; }
+.btn-analyze {
+  width:100%; margin-top:1.5rem; padding:0.75rem;
+  background:#2563eb; color:#fff; border:none; border-radius:8px;
+  font-size:1rem; font-weight:600; cursor:pointer;
+}
+.btn-analyze:hover { background:#1d4ed8; }
+.btn-analyze:disabled { background:#93c5fd; cursor:not-allowed; }
+</style>
+</head>
+<body>
+<div class="ma-shell">
+  <div class="ma-topbar">
+    <span class="brand">Woodsy</span>
+    <div class="nav-links">
+      <a href="/">New Memo</a>
+      <a href="/templates">Templates</a>
+      <a href="/templates/library">My Templates</a>
+      <a href="/history">History</a>
+    </div>
+  </div>
+  <div class="ma-content">
+    <div class="ma-header">
+      <h1>Analyze Existing Memo</h1>
+      <p>Upload a PDF or DOCX memo to automatically extract sections and build a reusable template.</p>
+    </div>
+    <div class="ma-card">
+      <div class="drop-zone" id="dropZone">
+        <div class="icon">📄</div>
+        <p><strong>Drop your memo here</strong></p>
+        <p>or <span style="color:#2563eb;cursor:pointer;" id="browseLink">browse files</span></p>
+        <p style="margin-top:0.5rem;font-size:0.8rem;">PDF or DOCX, max 50 MB</p>
+        <input type="file" id="fileInput" accept=".pdf,.docx" style="display:none;">
+      </div>
+      <div class="selected-file" id="selectedFile">
+        <span>📎</span>
+        <span id="selectedFileName"></span>
+      </div>
+      <div class="error-msg" id="errorMsg"></div>
+      <div class="progress-bar-wrap" id="progressWrap">
+        <div class="progress-bar" id="progressBar"></div>
+      </div>
+      <div class="status-msg" id="statusMsg"></div>
+      <button class="btn-analyze" id="analyzeBtn" disabled>Analyze Memo</button>
+    </div>
+    <div id="resultCard" style="display:none;" class="ma-card">
+      <h3 style="font-size:1rem;font-weight:700;margin-bottom:0.5rem;">Analysis complete</h3>
+      <p style="font-size:0.9rem;color:#64748b;margin-bottom:1rem;">A template was created from your memo.</p>
+      <a id="resultLink" href="#" class="btn btn-primary">Open Template Editor</a>
+    </div>
+  </div>
+</div>
+<script>
+const dropZone = document.getElementById('dropZone');
+const fileInput = document.getElementById('fileInput');
+const browseLink = document.getElementById('browseLink');
+const selectedFile = document.getElementById('selectedFile');
+const selectedFileName = document.getElementById('selectedFileName');
+const errorMsg = document.getElementById('errorMsg');
+const progressWrap = document.getElementById('progressWrap');
+const progressBar = document.getElementById('progressBar');
+const statusMsg = document.getElementById('statusMsg');
+const analyzeBtn = document.getElementById('analyzeBtn');
+const resultCard = document.getElementById('resultCard');
+const resultLink = document.getElementById('resultLink');
+
+let selectedFileObj = null;
+
+browseLink.addEventListener('click', () => fileInput.click());
+dropZone.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => { if (fileInput.files[0]) setFile(fileInput.files[0]); });
+
+dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('dragover'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+dropZone.addEventListener('drop', e => {
+  e.preventDefault(); dropZone.classList.remove('dragover');
+  if (e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]);
+});
+
+function setFile(f) {
+  const ext = f.name.split('.').pop().toLowerCase();
+  if (!['pdf','docx'].includes(ext)) {
+    showError('Only PDF and DOCX files are supported.'); return;
+  }
+  if (f.size > 50 * 1024 * 1024) {
+    showError('File exceeds the 50 MB limit.'); return;
+  }
+  errorMsg.classList.remove('show');
+  selectedFileObj = f;
+  selectedFileName.textContent = f.name;
+  selectedFile.classList.add('show');
+  analyzeBtn.disabled = false;
+}
+
+function showError(msg) {
+  errorMsg.textContent = msg;
+  errorMsg.classList.add('show');
+  analyzeBtn.disabled = true;
+  selectedFileObj = null;
+  selectedFile.classList.remove('show');
+}
+
+analyzeBtn.addEventListener('click', async () => {
+  if (!selectedFileObj) return;
+  analyzeBtn.disabled = true;
+  analyzeBtn.textContent = 'Uploading…';
+  progressWrap.classList.add('show');
+  progressBar.style.width = '30%';
+  statusMsg.textContent = 'Uploading memo…';
+  statusMsg.classList.add('show');
+
+  const fd = new FormData();
+  fd.append('memo_file', selectedFileObj);
+  let jobId;
+  try {
+    const r = await fetch('/api/templates/analyze-memo', { method: 'POST', body: fd });
+    if (!r.ok) { const d = await r.json(); throw new Error(d.detail || 'Upload failed'); }
+    const d = await r.json();
+    jobId = d.job_id;
+  } catch(e) { showError(e.message); analyzeBtn.disabled = false; analyzeBtn.textContent = 'Analyze Memo'; return; }
+
+  progressBar.style.width = '50%';
+  statusMsg.textContent = 'Analyzing…';
+  await pollJob(jobId);
+});
+
+async function pollJob(jobId) {
+  for (let i = 0; i < 120; i++) {
+    await new Promise(r => setTimeout(r, 2000));
+    try {
+      const r = await fetch(`/api/templates/analyze-memo/${jobId}`);
+      const d = await r.json();
+      if (d.status === 'completed') {
+        progressBar.style.width = '100%';
+        statusMsg.textContent = 'Done!';
+        const tid = d.result && d.result.template_id;
+        if (tid) {
+          resultLink.href = `/templates/editor/${tid}`;
+          resultCard.style.display = 'block';
+        }
+        return;
+      }
+      if (d.status === 'failed') { showError(d.error || 'Analysis failed.'); return; }
+      if (d.current_step) statusMsg.textContent = d.current_step;
+      progressBar.style.width = `${Math.min(90, 50 + i * 1)}%`;
+    } catch(e) { /* retry */ }
+  }
+  showError('Timed out waiting for analysis.');
+}
+</script>
+</body>
+</html>

@@ -177,6 +177,18 @@ CREATE TABLE IF NOT EXISTS templates (
 )
 """
 
+CREATE_TEMPLATE_VERSIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS template_versions (
+    id              TEXT PRIMARY KEY,
+    template_id     TEXT NOT NULL,
+    version_number  INTEGER NOT NULL,
+    config          TEXT NOT NULL,
+    changed_by      TEXT,
+    created_at      TEXT DEFAULT (datetime('now')),
+    FOREIGN KEY (template_id) REFERENCES templates(id) ON DELETE CASCADE
+)
+"""
+
 CREATE_MEMO_ANALYSIS_JOBS_TABLE = """
 CREATE TABLE IF NOT EXISTS memo_analysis_jobs (
     id                TEXT PRIMARY KEY,
@@ -238,6 +250,7 @@ async def init_db():
         await db.execute(CREATE_TOPUP_LOG_TABLE)
         await db.execute(CREATE_DEMO_INVITES_TABLE)
         await db.execute(CREATE_TEMPLATES_TABLE)
+        await db.execute(CREATE_TEMPLATE_VERSIONS_TABLE)
         await db.execute(CREATE_MEMO_ANALYSIS_JOBS_TABLE)
         await db.execute(CREATE_NOVEL_SECTIONS_TABLE)
         await seed_system_templates(db)
@@ -252,8 +265,10 @@ async def init_db():
             ("org_id TEXT", "templates"),
             ("schema_version TEXT DEFAULT '1.0.0'", "templates"),
             ("org_id TEXT", "users"),
+            ("org_default_template_id TEXT", "users"),
             ("template_id TEXT", "jobs"),
             ("template_version TEXT", "jobs"),
+            ("last_used_at TEXT", "templates"),
         ]:
             try:
                 await db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
@@ -1579,7 +1594,7 @@ async def list_templates(user_email: str, org_id: str | None = None) -> list[dic
         if org_id:
             query = """
                 SELECT id, name, is_system, is_default, schema_version,
-                       created_at, updated_at, config
+                       created_at, updated_at, last_used_at, config
                 FROM templates
                 WHERE user_email = ? OR is_system = 1 OR org_id = ?
                 ORDER BY created_at DESC
@@ -1588,7 +1603,7 @@ async def list_templates(user_email: str, org_id: str | None = None) -> list[dic
         else:
             query = """
                 SELECT id, name, is_system, is_default, schema_version,
-                       created_at, updated_at, config
+                       created_at, updated_at, last_used_at, config
                 FROM templates
                 WHERE user_email = ? OR is_system = 1
                 ORDER BY created_at DESC
@@ -1611,6 +1626,46 @@ async def list_templates(user_email: str, org_id: str | None = None) -> list[dic
     return results
 
 
+async def touch_template_last_used(template_id: str) -> None:
+    """Update last_used_at for a template. Silently does nothing if not found. Never raises."""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute(
+                "UPDATE templates SET last_used_at = datetime('now') WHERE id = ?",
+                (template_id,),
+            )
+            await db.commit()
+    except Exception:
+        pass
+
+
+async def set_default_template(template_id: str, user_email: str) -> dict | None:
+    """
+    Sets is_default=1 for template_id and clears is_default on all other templates
+    owned by the same user.  Returns updated row, or None if not found, not owned,
+    or a system template.  Operation uses a single connection for atomicity.
+    """
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT id, is_system, user_email FROM templates WHERE id = ?", (template_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None or row["is_system"] or row["user_email"] != user_email:
+            return None
+        # Clear all user defaults, then set this one
+        await db.execute(
+            "UPDATE templates SET is_default = 0 WHERE user_email = ?", (user_email,)
+        )
+        await db.execute(
+            "UPDATE templates SET is_default = 1 WHERE id = ?", (template_id,)
+        )
+        await db.commit()
+        async with db.execute("SELECT * FROM templates WHERE id = ?", (template_id,)) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+
 async def update_template(template_id: str, config_dict: dict,
                            user_email: str) -> dict | None:
     """Update config and refresh updated_at. Returns updated row, or None if not found."""
@@ -1629,7 +1684,129 @@ async def update_template(template_id: str, config_dict: dict,
             "SELECT * FROM templates WHERE id = ?", (template_id,)
         ) as cursor:
             row = await cursor.fetchone()
-            return dict(row) if row else None
+            result = dict(row) if row else None
+    # Snapshot the new state into version history (additive, never raises)
+    if result is not None:
+        await create_template_version(template_id, config_dict, user_email)
+    return result
+
+
+async def create_template_version(
+    template_id: str,
+    config_dict: dict,
+    changed_by: str | None = None,
+) -> dict:
+    """
+    Snapshot the current config as a new version row.
+
+    Version number is MAX(version_number) + 1 for this template_id, starting
+    at 1.  After inserting, the oldest rows beyond the 10-snapshot cap are
+    pruned.  Returns the newly inserted row as a dict with config as a parsed
+    dict.
+    """
+    version_id = str(uuid.uuid4())
+    config_json = json.dumps(config_dict, default=str)
+
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+
+        # Determine next version_number
+        async with db.execute(
+            "SELECT COALESCE(MAX(version_number), 0) FROM template_versions WHERE template_id = ?",
+            (template_id,),
+        ) as cursor:
+            max_ver = (await cursor.fetchone())[0]
+        next_ver = max_ver + 1
+
+        await db.execute(
+            """INSERT INTO template_versions
+               (id, template_id, version_number, config, changed_by)
+               VALUES (?, ?, ?, ?, ?)""",
+            (version_id, template_id, next_ver, config_json, changed_by),
+        )
+
+        # Enforce 10-snapshot cap: delete oldest rows beyond limit
+        await db.execute(
+            """DELETE FROM template_versions
+               WHERE template_id = ?
+                 AND version_number NOT IN (
+                     SELECT version_number FROM template_versions
+                     WHERE template_id = ?
+                     ORDER BY version_number DESC
+                     LIMIT 10
+                 )""",
+            (template_id, template_id),
+        )
+
+        await db.commit()
+
+        async with db.execute(
+            "SELECT * FROM template_versions WHERE id = ?", (version_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            d = dict(row)
+            d["config"] = json.loads(d["config"])
+            return d
+
+
+async def get_template_versions(template_id: str) -> list[dict]:
+    """
+    Returns all version rows for the template ordered by version_number DESC
+    (newest first).  config is returned as a parsed dict.  Returns [] if none.
+    """
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """SELECT id, template_id, version_number, config, changed_by, created_at
+               FROM template_versions
+               WHERE template_id = ?
+               ORDER BY version_number DESC""",
+            (template_id,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+    result = []
+    for row in rows:
+        d = dict(row)
+        d["config"] = json.loads(d["config"])
+        result.append(d)
+    return result
+
+
+async def get_template_version(template_id: str, version_number: int) -> dict | None:
+    """Returns a single version row dict, or None if not found. config is a parsed dict."""
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """SELECT id, template_id, version_number, config, changed_by, created_at
+               FROM template_versions
+               WHERE template_id = ? AND version_number = ?""",
+            (template_id, version_number),
+        ) as cursor:
+            row = await cursor.fetchone()
+    if row is None:
+        return None
+    d = dict(row)
+    d["config"] = json.loads(d["config"])
+    return d
+
+
+async def restore_template_version(
+    template_id: str,
+    version_number: int,
+    user_email: str,
+) -> dict | None:
+    """
+    Restores the template's live config to the state captured in the given
+    version snapshot.  Calls update_template() (which itself creates a new
+    version snapshot of the restored state).
+
+    Returns the updated live template row, or None if the version is not found.
+    """
+    version = await get_template_version(template_id, version_number)
+    if version is None:
+        return None
+    # update_template handles the snapshot automatically
+    return await update_template(template_id, version["config"], user_email)
 
 
 async def delete_template(template_id: str) -> bool:
@@ -1709,8 +1886,8 @@ async def list_templates_by_org(org_id: str) -> list[dict]:
     return results
 
 
-async def set_template_org(template_id: str, org_id: str) -> dict | None:
-    """Set org_id on a template for sharing. Returns updated row, or None if not found."""
+async def set_template_org(template_id: str, org_id: str | None) -> dict | None:
+    """Set or clear org_id on a template. Pass None to remove sharing. Returns updated row, or None if not found."""
     async with aiosqlite.connect(str(DB_PATH)) as db:
         db.row_factory = aiosqlite.Row
         await db.execute(

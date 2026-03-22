@@ -271,6 +271,12 @@ class GuidedRouteTags(BaseModel):
     stage: List[str] = Field(default_factory=list)
     focus: List[str] = Field(default_factory=list)
     verticals: List[str] = Field(default_factory=list)
+    tech_stack: List[str] = Field(default_factory=list)
+    # e.g. ["hardware", "software", "ai-ml"] — maps to section registry applicable_focuses
+    focus_category: str = Field(default="")
+    # snake_case focus ID e.g. "technology_infrastructure"
+    diligence_lenses: List[str] = Field(default_factory=list)
+    # list of selected lens_ids e.g. ["net_retention_expansion", "enterprise_sales_efficiency"]
 
     @field_validator("verticals")
     @classmethod

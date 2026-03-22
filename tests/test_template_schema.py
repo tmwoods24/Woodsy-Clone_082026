@@ -72,8 +72,10 @@ def test_create_default_hardware_preseed_has_10_sections():
 
 def test_create_default_software_seed_returns_active_sections():
     t = TemplateConfig.create_default("seed", "software")
-    # All 10 active sections have applicable_focuses="all" so all qualify
-    assert len(t.sections) == 10
+    # software focus: 10 universal + 4 focus-specific active sections
+    # (unit_economics, product_led_growth, saas_metrics, developer_ecosystem)
+    # + 3 __saas variants = 17 total
+    assert len(t.sections) == 17
     for s in t.sections:
         assert s.prompt_status == "active"
 
@@ -220,10 +222,11 @@ def test_get_enabled_sections_returns_enabled_sorted():
     assert orders == sorted(orders)
 
 
-def test_get_runnable_sections_excludes_coming_soon():
+def test_get_runnable_sections_excludes_disabled():
+    # unit_economics is now active; disabled sections are excluded regardless of status
     sections = [
         make_section("executive_summary", 1),
-        make_section("unit_economics", 2, enabled=True),  # coming_soon
+        make_section("unit_economics", 2, enabled=False),
     ]
     t = TemplateConfig(name="Test", sections=sections)
     runnable = t.get_runnable_sections()
@@ -248,10 +251,11 @@ def test_estimate_token_cost_deep_dive_greater_than_snapshot():
     assert deep.estimate_token_cost()["total"] > snap.estimate_token_cost()["total"]
 
 
-def test_estimate_token_cost_excludes_coming_soon():
+def test_estimate_token_cost_excludes_disabled():
+    # unit_economics is now active; disabled sections are excluded from cost estimate
     sections = [
         make_section("executive_summary", 1),
-        make_section("unit_economics", 2, enabled=True),  # coming_soon
+        make_section("unit_economics", 2, enabled=False),
     ]
     t = TemplateConfig(name="Test", sections=sections)
     cost = t.estimate_token_cost()

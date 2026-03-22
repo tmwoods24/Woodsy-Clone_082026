@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Template Editor — Woodsy</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+/* Layout */
+.te-shell { min-height:100vh; background:#f5f6f8; display:flex; flex-direction:column; }
+.te-topbar {
+  background:#1a1a2e; color:#fff; height:56px;
+  display:flex; align-items:center; justify-content:space-between;
+  padding:0 2rem; flex-shrink:0;
+}
+.te-topbar .brand { font-weight:700; font-size:1.1rem; }
+.te-topbar .nav-links { display:flex; align-items:center; gap:1.5rem; }
+.te-topbar .nav-links a { color:#cbd5e1; font-size:0.9rem; text-decoration:none; }
+.te-topbar .nav-links a:hover { color:#fff; }
+.te-body { display:flex; flex:1; min-height:0; }
+.te-main { flex:1; overflow-y:auto; padding:2rem 2.5rem; }
+.te-main-inner { max-width:760px; margin:0 auto; }
+
+/* Header bar */
+.te-header { display:flex; align-items:center; justify-content:space-between; margin-bottom:1.75rem; gap:1rem; flex-wrap:wrap; }
+.te-title-wrap { display:flex; align-items:center; gap:0.75rem; }
+.te-title { font-size:1.25rem; font-weight:700; color:#1a1a2e; }
+.te-badge-system { font-size:0.7rem; background:#f1f5f9; color:#475569; padding:0.15rem 0.5rem; border-radius:999px; font-weight:600; }
+.te-badge-team { font-size:0.7rem; background:#ecfdf5; color:#15803d; padding:0.15rem 0.5rem; border-radius:999px; font-weight:600; }
+.te-header-actions { display:flex; align-items:center; gap:0.75rem; }
+.btn { border-radius:8px; padding:0.5rem 1rem; font-size:0.875rem; font-weight:600; cursor:pointer; border:none; text-decoration:none; display:inline-flex; align-items:center; gap:0.4rem; }
+.btn-primary { background:#2563eb; color:#fff; }
+.btn-primary:hover { background:#1d4ed8; }
+.btn-secondary { background:#fff; color:#374151; border:1px solid #e2e8f0; }
+.btn-secondary:hover { background:#f8fafc; border-color:#94a3b8; }
+.btn-ghost { background:transparent; color:#64748b; border:1px solid #e2e8f0; }
+.btn-ghost:hover { background:#f8fafc; color:#374151; }
+.btn:disabled { opacity:0.5; cursor:not-allowed; }
+
+/* Save status */
+.save-status { font-size:0.8rem; color:#94a3b8; }
+.save-status.saving { color:#f59e0b; }
+.save-status.saved { color:#16a34a; }
+.save-status.error { color:#dc2626; }
+
+/* Cards */
+.te-card { background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:1.5rem; margin-bottom:1.25rem; }
+.te-card h3 { font-size:0.875rem; font-weight:700; color:#374151; margin-bottom:1rem; text-transform:uppercase; letter-spacing:0.04em; }
+
+/* Form elements */
+.form-group { margin-bottom:1rem; }
+.form-group label { display:block; font-size:0.875rem; font-weight:600; color:#374151; margin-bottom:0.35rem; }
+.form-group input[type="text"],
+.form-group select,
+.form-group textarea {
+  width:100%; border:1px solid #e2e8f0; border-radius:8px;
+  padding:0.5rem 0.75rem; font-size:0.9rem; color:#1a1a2e;
+  background:#fff; box-sizing:border-box; outline:none;
+}
+.form-group input:focus,
+.form-group select:focus,
+.form-group textarea:focus { border-color:#2563eb; }
+.form-group textarea { resize:vertical; min-height:80px; }
+.form-row { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
+
+/* Section list */
+.section-list { display:flex; flex-direction:column; gap:0.5rem; }
+.section-row {
+  display:flex; align-items:center; gap:0.75rem; padding:0.75rem 1rem;
+  border:1px solid #e2e8f0; border-radius:8px; background:#fff;
+  cursor:grab;
+}
+.section-row:active { cursor:grabbing; }
+.section-row.dragging { opacity:0.4; }
+.section-row.drag-over { border-color:#2563eb; background:#eff6ff; }
+.section-row .drag-handle { color:#cbd5e1; font-size:1rem; cursor:grab; user-select:none; }
+.section-row .section-name { flex:1; font-size:0.9rem; font-weight:600; color:#1a1a2e; }
+.section-row .section-actions { display:flex; align-items:center; gap:0.5rem; }
+.toggle-switch { position:relative; display:inline-block; width:36px; height:20px; }
+.toggle-switch input { display:none; }
+.toggle-slider {
+  position:absolute; inset:0; border-radius:999px; background:#d1d5db;
+  cursor:pointer; transition:background 0.2s;
+}
+.toggle-switch input:checked + .toggle-slider { background:#2563eb; }
+.toggle-slider::before {
+  content:''; position:absolute; width:14px; height:14px;
+  border-radius:50%; background:#fff; top:3px; left:3px;
+  transition:transform 0.2s;
+}
+.toggle-switch input:checked + .toggle-slider::before { transform:translateX(16px); }
+.depth-select { font-size:0.8rem; border:1px solid #e2e8f0; border-radius:6px; padding:0.2rem 0.4rem; }
+
+/* Share row */
+.share-row { display:flex; align-items:center; justify-content:space-between; padding:0.5rem 0; }
+.share-row span { font-size:0.9rem; color:#374151; }
+.share-row small { display:block; font-size:0.8rem; color:#94a3b8; }
+
+/* Version history drawer */
+.vh-drawer {
+  width:320px; background:#fff; border-left:1px solid #e2e8f0;
+  display:flex; flex-direction:column; flex-shrink:0;
+  overflow-y:auto;
+  transform:translateX(100%); transition:transform 0.25s;
+  position:fixed; top:56px; right:0; bottom:0; z-index:50;
+}
+.vh-drawer.open { transform:translateX(0); }
+.vh-header { padding:1.25rem 1.5rem; border-bottom:1px solid #e2e8f0; display:flex; align-items:center; justify-content:space-between; }
+.vh-header h3 { font-size:0.95rem; font-weight:700; color:#1a1a2e; margin:0; }
+.vh-close { background:none; border:none; cursor:pointer; color:#94a3b8; font-size:1.2rem; line-height:1; padding:0; }
+.vh-close:hover { color:#374151; }
+.vh-list { flex:1; overflow-y:auto; padding:1rem; display:flex; flex-direction:column; gap:0.5rem; }
+.vh-item {
+  border:1px solid #e2e8f0; border-radius:8px; padding:0.75rem 1rem;
+  cursor:pointer; transition:border-color 0.1s, background 0.1s;
+}
+.vh-item:hover { border-color:#93c5fd; background:#f8fafc; }
+.vh-item .vh-version { font-size:0.8rem; font-weight:700; color:#2563eb; }
+.vh-item .vh-date { font-size:0.8rem; color:#64748b; margin-top:0.15rem; }
+.vh-item .vh-by { font-size:0.75rem; color:#94a3b8; }
+.vh-actions { padding:1rem 1.5rem; border-top:1px solid #e2e8f0; }
+.vh-loading { padding:2rem; text-align:center; color:#94a3b8; font-size:0.875rem; }
+.vh-empty { padding:2rem; text-align:center; color:#94a3b8; font-size:0.875rem; }
+
+/* Diff panel */
+.vh-diff { padding:0 1rem 1rem; }
+.vh-diff-title { font-size:0.8rem; font-weight:700; color:#374151; margin-bottom:0.5rem; }
+.diff-tag {
+  display:inline-block; font-size:0.75rem; padding:0.15rem 0.45rem;
+  border-radius:4px; margin:0.15rem;
+}
+.diff-changed { background:#fffbeb; color:#92400e; }
+.diff-added { background:#f0fdf4; color:#14532d; }
+.diff-removed { background:#fef2f2; color:#7f1d1d; }
+.vh-restore-btn { width:100%; margin-top:0.75rem; padding:0.5rem; background:#2563eb; color:#fff; border:none; border-radius:8px; font-size:0.875rem; font-weight:600; cursor:pointer; }
+.vh-restore-btn:hover { background:#1d4ed8; }
+.vh-restore-btn:disabled { background:#93c5fd; cursor:not-allowed; }
+
+/* Toast */
+.toast {
+  position:fixed; bottom:1.5rem; right:1.5rem; z-index:100;
+  background:#1a1a2e; color:#fff; padding:0.75rem 1.25rem;
+  border-radius:8px; font-size:0.875rem;
+  opacity:0; transform:translateY(8px);
+  transition:opacity 0.2s, transform 0.2s;
+  pointer-events:none;
+}
+.toast.show { opacity:1; transform:translateY(0); }
+.toast.success { background:#166534; }
+.toast.error { background:#991b1b; }
+</style>
+</head>
+<body>
+<div class="te-shell">
+  <div class="te-topbar">
+    <span class="brand">Woodsy</span>
+    <div class="nav-links">
+      <a href="/">New Memo</a>
+      <a href="/templates">Templates</a>
+      <a href="/templates/library">My Templates</a>
+      <a href="/history">History</a>
+    </div>
+  </div>
+  <div class="te-body">
+    <div class="te-main" id="teMain">
+      <div class="te-main-inner">
+        <!-- Header -->
+        <div class="te-header">
+          <div class="te-title-wrap">
+            <span class="te-title" id="teTitle">Loading…</span>
+            <span class="te-badge-system" id="badgeSystem" style="display:none;">System</span>
+            <span class="te-badge-team" id="badgeTeam" style="display:none;">Team</span>
+          </div>
+          <div class="te-header-actions">
+            <span class="save-status" id="saveStatus"></span>
+            <button class="btn btn-ghost" id="btnHistory" title="Version history">History</button>
+            <button class="btn btn-primary" id="btnSave" disabled>Save</button>
+          </div>
+        </div>
+
+        <!-- Basic info -->
+        <div class="te-card">
+          <h3>Details</h3>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="fName">Template name</label>
+              <input type="text" id="fName" placeholder="e.g. Series A — Deep Tech">
+            </div>
+            <div class="form-group">
+              <label for="fStage">Stage</label>
+              <select id="fStage">
+                <option value="">Any</option>
+                <option value="pre-seed">Pre-seed</option>
+                <option value="seed">Seed</option>
+                <option value="series-a">Series A</option>
+                <option value="series-b">Series B</option>
+                <option value="growth">Growth</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="fFocus">Focus</label>
+              <select id="fFocus">
+                <option value="">Any</option>
+                <option value="hardware">Hardware</option>
+                <option value="software">Software</option>
+                <option value="biotech">Biotech</option>
+                <option value="climate">Climate</option>
+                <option value="fintech">Fintech</option>
+                <option value="consumer">Consumer</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="fOutputLength">Output length</label>
+              <select id="fOutputLength">
+                <option value="concise">Concise</option>
+                <option value="standard">Standard</option>
+                <option value="detailed">Detailed</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sections -->
+        <div class="te-card">
+          <h3>Sections</h3>
+          <div class="section-list" id="sectionList">
+            <div style="color:#94a3b8;font-size:0.875rem;">Loading sections…</div>
+          </div>
+        </div>
+
+        <!-- Share with team -->
+        <div class="te-card" id="shareCard">
+          <h3>Sharing</h3>
+          <div class="share-row">
+            <div>
+              <span>Share with team</span>
+              <small>Allow all members of your organisation to use this template.</small>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="fShareTeam">
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Version history drawer -->
+    <div class="vh-drawer" id="vhDrawer">
+      <div class="vh-header">
+        <h3>Version History</h3>
+        <button class="vh-close" id="vhClose">&times;</button>
+      </div>
+      <div class="vh-list" id="vhList">
+        <div class="vh-loading">Loading…</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ── State ──────────────────────────────────────────────────────────────────
+const TEMPLATE_ID = {{ template_id | tojson }};
+let config = null;
+let isSystem = false;
+let orgId = null;
+let userOrgId = null;
+let saveTimer = null;
+let selectedVersion = null;
+
+// ── Boot ───────────────────────────────────────────────────────────────────
+(async () => {
+  await Promise.all([loadMe(), loadTemplate()]);
+})();
+
+async function loadMe() {
+  try {
+    const r = await fetch('/api/auth/me');
+    if (r.ok) {
+      const d = await r.json();
+      userOrgId = d.org_id || null;
+    }
+  } catch(e) {}
+}
+
+async function loadTemplate() {
+  try {
+    const r = await fetch(`/api/templates/${TEMPLATE_ID}`);
+    if (!r.ok) throw new Error('Not found');
+    const d = await r.json();
+    isSystem = !!d.is_system;
+    orgId = d.org_id || null;
+    config = typeof d.config === 'string' ? JSON.parse(d.config) : d.config;
+    renderEditor();
+  } catch(e) {
+    document.getElementById('teTitle').textContent = 'Template not found';
+    document.getElementById('btnSave').disabled = true;
+  }
+}
+
+// ── Render ─────────────────────────────────────────────────────────────────
+function renderEditor() {
+  document.getElementById('teTitle').textContent = config.name || 'Untitled Template';
+  document.getElementById('badgeSystem').style.display = isSystem ? '' : 'none';
+  document.getElementById('badgeTeam').style.display = orgId ? '' : 'none';
+
+  document.getElementById('fName').value = config.name || '';
+  document.getElementById('fStage').value = config.stage || '';
+  document.getElementById('fFocus').value = config.focus || '';
+  document.getElementById('fOutputLength').value = (config.output_style || {}).length || 'standard';
+
+  document.getElementById('fShareTeam').checked = !!orgId;
+  if (isSystem) {
+    document.getElementById('shareCard').style.display = 'none';
+    document.getElementById('btnSave').disabled = true;
+  } else {
+    document.getElementById('btnSave').disabled = false;
+  }
+
+  renderSections(config.sections || []);
+  attachFormListeners();
+}
+
+function renderSections(sections) {
+  const list = document.getElementById('sectionList');
+  if (!sections.length) {
+    list.innerHTML = '<div style="color:#94a3b8;font-size:0.875rem;">No sections configured.</div>';
+    return;
+  }
+  list.innerHTML = sections.map((s, i) => `
+    <div class="section-row" draggable="true" data-index="${i}">
+      <span class="drag-handle" title="Drag to reorder">⠿</span>
+      <span class="section-name">${escHtml(s.display_name || s.section_id)}</span>
+      <div class="section-actions">
+        <select class="depth-select" data-field="depth" data-index="${i}">
+          <option value="brief"${s.depth==='brief'?' selected':''}>Brief</option>
+          <option value="standard"${(!s.depth||s.depth==='standard')?' selected':''}>Standard</option>
+          <option value="deep"${s.depth==='deep'?' selected':''}>Deep</option>
+        </select>
+        <label class="toggle-switch" title="${s.enabled===false?'Enable':'Disable'} section">
+          <input type="checkbox" class="section-toggle" data-index="${i}"${s.enabled===false?'':' checked'}>
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+    </div>`).join('');
+
+  // Section toggle handlers
+  list.querySelectorAll('.section-toggle').forEach(cb => {
+    cb.addEventListener('change', () => {
+      const idx = +cb.dataset.index;
+      config.sections[idx].enabled = cb.checked;
+      markDirty();
+    });
+  });
+
+  // Depth change handlers
+  list.querySelectorAll('.depth-select').forEach(sel => {
+    sel.addEventListener('change', () => {
+      const idx = +sel.dataset.index;
+      config.sections[idx].depth = sel.value;
+      markDirty();
+    });
+  });
+
+  setupDragDrop(list);
+}
+
+function setupDragDrop(list) {
+  let dragIdx = null;
+  list.querySelectorAll('.section-row').forEach(row => {
+    row.addEventListener('dragstart', () => {
+      dragIdx = +row.dataset.index;
+      row.classList.add('dragging');
+    });
+    row.addEventListener('dragend', () => row.classList.remove('dragging'));
+    row.addEventListener('dragover', e => { e.preventDefault(); row.classList.add('drag-over'); });
+    row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
+    row.addEventListener('drop', e => {
+      e.preventDefault();
+      row.classList.remove('drag-over');
+      const dropIdx = +row.dataset.index;
+      if (dragIdx === null || dragIdx === dropIdx) return;
+      const moved = config.sections.splice(dragIdx, 1)[0];
+      config.sections.splice(dropIdx, 0, moved);
+      renderSections(config.sections);
+      markDirty();
+    });
+  });
+}
+
+// ── Form Listeners ─────────────────────────────────────────────────────────
+function attachFormListeners() {
+  ['fName','fStage','fFocus','fOutputLength'].forEach(id => {
+    document.getElementById(id).addEventListener('input', () => {
+      config.name = document.getElementById('fName').value.trim();
+      config.stage = document.getElementById('fStage').value;
+      config.focus = document.getElementById('fFocus').value;
+      config.output_style = config.output_style || {};
+      config.output_style.length = document.getElementById('fOutputLength').value;
+      document.getElementById('teTitle').textContent = config.name || 'Untitled Template';
+      markDirty();
+    });
+  });
+
+  document.getElementById('fShareTeam').addEventListener('change', async (e) => {
+    if (isSystem) return;
+    const checked = e.target.checked;
+    const body = checked ? { org_id: userOrgId } : { org_id: null };
+    try {
+      const r = await fetch(`/api/templates/${TEMPLATE_ID}/share`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!r.ok) throw new Error('Failed');
+      orgId = checked ? userOrgId : null;
+      document.getElementById('badgeTeam').style.display = orgId ? '' : 'none';
+      showToast(checked ? 'Shared with team' : 'Unshared', 'success');
+    } catch(e) {
+      showToast('Failed to update sharing', 'error');
+      document.getElementById('fShareTeam').checked = !!orgId;
+    }
+  });
+
+  document.getElementById('btnSave').addEventListener('click', saveNow);
+}
+
+// ── Save ───────────────────────────────────────────────────────────────────
+function markDirty() {
+  if (isSystem) return;
+  setStatus('Unsaved changes', '');
+  document.getElementById('btnSave').disabled = false;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, 3000);
+}
+
+async function saveNow() {
+  clearTimeout(saveTimer);
+  if (isSystem) return;
+  setStatus('Saving…', 'saving');
+  document.getElementById('btnSave').disabled = true;
+  try {
+    const r = await fetch(`/api/templates/${TEMPLATE_ID}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config }),
+    });
+    if (!r.ok) throw new Error('Save failed');
+    setStatus('Saved', 'saved');
+    setTimeout(() => setStatus('', ''), 3000);
+  } catch(e) {
+    setStatus('Save failed', 'error');
+    document.getElementById('btnSave').disabled = false;
+  }
+}
+
+function setStatus(msg, cls) {
+  const el = document.getElementById('saveStatus');
+  el.textContent = msg;
+  el.className = 'save-status' + (cls ? ' ' + cls : '');
+}
+
+// ── Version History ────────────────────────────────────────────────────────
+document.getElementById('btnHistory').addEventListener('click', openDrawer);
+document.getElementById('vhClose').addEventListener('click', () => {
+  document.getElementById('vhDrawer').classList.remove('open');
+  selectedVersion = null;
+});
+
+async function openDrawer() {
+  document.getElementById('vhDrawer').classList.add('open');
+  await loadVersions();
+}
+
+async function loadVersions() {
+  const list = document.getElementById('vhList');
+  list.innerHTML = '<div class="vh-loading">Loading…</div>';
+  try {
+    const r = await fetch(`/api/templates/${TEMPLATE_ID}/versions`);
+    if (!r.ok) throw new Error('Failed');
+    const d = await r.json();
+    const versions = d.versions || [];
+    if (!versions.length) {
+      list.innerHTML = '<div class="vh-empty">No saved versions yet.</div>';
+      return;
+    }
+    list.innerHTML = versions.map(v => `
+      <div class="vh-item" data-version="${v.version_number}">
+        <div class="vh-version">Version ${v.version_number}</div>
+        <div class="vh-date">${new Date(v.created_at).toLocaleString()}</div>
+        <div class="vh-by">${escHtml(v.changed_by || '')}</div>
+      </div>`).join('');
+    list.querySelectorAll('.vh-item').forEach(item => {
+      item.addEventListener('click', () => loadVersionDetail(+item.dataset.version));
+    });
+  } catch(e) {
+    list.innerHTML = '<div class="vh-empty">Failed to load versions.</div>';
+  }
+}
+
+async function loadVersionDetail(versionNumber) {
+  const list = document.getElementById('vhList');
+  try {
+    const [vr, dr] = await Promise.all([
+      fetch(`/api/templates/${TEMPLATE_ID}/versions/${versionNumber}`),
+      fetch(`/api/templates/${TEMPLATE_ID}/versions/${versionNumber}/diff`),
+    ]);
+    if (!vr.ok) throw new Error('Failed');
+    const vd = await vr.json();
+    const dd = dr.ok ? await dr.json() : {};
+    selectedVersion = versionNumber;
+
+    const diffHtml = buildDiffHtml(dd);
+    list.insertAdjacentHTML('afterbegin', `
+      <div class="vh-diff" id="vhDiffPanel">
+        <div class="vh-diff-title">Version ${versionNumber} vs. current</div>
+        ${diffHtml}
+        <button class="vh-restore-btn" id="vhRestoreBtn">Restore this version</button>
+      </div>`);
+
+    document.getElementById('vhRestoreBtn').addEventListener('click', () => restoreVersion(versionNumber));
+  } catch(e) {
+    showToast('Failed to load version', 'error');
+  }
+}
+
+function buildDiffHtml(dd) {
+  const parts = [];
+  if (dd.changed_fields && dd.changed_fields.length) {
+    parts.push(dd.changed_fields.map(f =>
+      `<span class="diff-tag diff-changed">${escHtml(f)} changed</span>`).join(''));
+  }
+  if (dd.sections_added && dd.sections_added.length) {
+    parts.push(dd.sections_added.map(s =>
+      `<span class="diff-tag diff-added">+ ${escHtml(s)}</span>`).join(''));
+  }
+  if (dd.sections_removed && dd.sections_removed.length) {
+    parts.push(dd.sections_removed.map(s =>
+      `<span class="diff-tag diff-removed">− ${escHtml(s)}</span>`).join(''));
+  }
+  if (!parts.length) return '<div style="font-size:0.8rem;color:#94a3b8;">No differences detected.</div>';
+  return parts.join('');
+}
+
+async function restoreVersion(versionNumber) {
+  const btn = document.getElementById('vhRestoreBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch(`/api/templates/${TEMPLATE_ID}/versions/${versionNumber}/restore`, {
+      method: 'POST',
+    });
+    if (!r.ok) throw new Error('Failed');
+    const d = await r.json();
+    config = d.config;
+    renderEditor();
+    document.getElementById('vhDrawer').classList.remove('open');
+    showToast(`Restored to version ${versionNumber}`, 'success');
+  } catch(e) {
+    showToast('Restore failed', 'error');
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ── Utilities ──────────────────────────────────────────────────────────────
+function escHtml(s) {
+  return String(s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+let toastTimer;
+function showToast(msg, type) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (type ? ' ' + type : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
+}
+</script>
+</body>
+</html>
