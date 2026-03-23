@@ -1487,6 +1487,7 @@ async def guided_setup(request: Request):
 
         if base_row:
             base_config = TemplateConfig(**json.loads(base_row["config"]))
+            base_config.template_id = str(uuid.uuid4())
         else:
             # No matching system template — build from sections_defns
             sections = [
