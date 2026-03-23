@@ -1596,7 +1596,8 @@ async def list_templates(user_email: str, org_id: str | None = None) -> list[dic
                 SELECT id, name, is_system, is_default, schema_version,
                        created_at, updated_at, last_used_at, config
                 FROM templates
-                WHERE user_email = ? OR is_system = 1 OR org_id = ?
+                WHERE (user_email = ? OR is_system = 1 OR org_id = ?)
+                AND (id != 'mhub-default-v1' OR org_id = 'mhub')
                 ORDER BY created_at DESC
             """
             params = (user_email, org_id)
@@ -1605,7 +1606,8 @@ async def list_templates(user_email: str, org_id: str | None = None) -> list[dic
                 SELECT id, name, is_system, is_default, schema_version,
                        created_at, updated_at, last_used_at, config
                 FROM templates
-                WHERE user_email = ? OR is_system = 1
+                WHERE (user_email = ? OR is_system = 1)
+                AND (id != 'mhub-default-v1' OR org_id = 'mhub')
                 ORDER BY created_at DESC
             """
             params = (user_email,)
