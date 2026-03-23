@@ -1464,6 +1464,9 @@ async def guided_setup(request: Request):
     diligence_lens_ids = body.get("diligence_lens_ids") or []
     framework_param = body.get("framework", None)
     tone = body.get("tone") or "neutral_analytical"
+    target_length = body.get("target_length", "standard")
+    if target_length not in ("concise", "standard", "comprehensive"):
+        target_length = "standard"
 
     if tone not in ("neutral_analytical", "direct", "conservative"):
         return JSONResponse(
@@ -1515,8 +1518,9 @@ async def guided_setup(request: Request):
         if new_framework is not None:
             base_config.framework = new_framework
 
-        # Step 6: set tone
+        # Step 6: set tone and target_length
         base_config.output_style.tone = tone
+        base_config.output_style.target_length = target_length
 
         # Step 7: set guided_route_tags
         base_config.guided_route_tags = GuidedRouteTags(

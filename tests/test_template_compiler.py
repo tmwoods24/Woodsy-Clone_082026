@@ -426,3 +426,50 @@ async def test_compile_template_for_generation_uses_cache_shared_across_calls():
         )
 
     assert call_count["n"] == 1
+
+# =============================================================================
+# Tests 30–34: depth_to_retrieval_params — target_length multiplier
+# =============================================================================
+
+async def test_depth_to_retrieval_params_snapshot_concise_max_tokens():
+    result = depth_to_retrieval_params("snapshot", "management_team", "concise")
+    assert result["max_output_tokens"] == int(800 * 0.4)  # 320
+
+
+async def test_depth_to_retrieval_params_standard_comprehensive_max_tokens():
+    result = depth_to_retrieval_params("standard", "management_team", "comprehensive")
+    assert result["max_output_tokens"] == int(2000 * 1.5)  # 3000
+
+
+async def test_depth_to_retrieval_params_deep_dive_standard_unchanged():
+    result = depth_to_retrieval_params("deep_dive", "management_team", "standard")
+    assert result["max_output_tokens"] == 3500
+
+
+async def test_depth_to_retrieval_params_target_length_does_not_affect_top_k():
+    concise = depth_to_retrieval_params("standard", "management_team", "concise")
+    standard = depth_to_retrieval_params("standard", "management_team", "standard")
+    assert concise["top_k_per_query"] == standard["top_k_per_query"]
+
+
+async def test_compile_template_for_generation_concise_lower_max_output_tokens():
+    """All max_output_tokens under concise must be strictly less than standard."""
+    from web.template_schema import OutputStyleConfig
+
+    template_concise = _make_active_template()
+    template_concise.output_style.target_length = "concise"
+
+    template_standard = _make_active_template()
+    template_standard.output_style.target_length = "standard"
+
+    result_concise = await compile_template_for_generation(
+        template_concise, base_specialist_prompts={}, base_section_queries={}, keyword_cache={}
+    )
+    result_standard = await compile_template_for_generation(
+        template_standard, base_specialist_prompts={}, base_section_queries={}, keyword_cache={}
+    )
+
+    for sid in result_concise["retrieval_params"]:
+        assert result_concise["retrieval_params"][sid]["max_output_tokens"] < \
+               result_standard["retrieval_params"][sid]["max_output_tokens"], \
+               f"Section {sid}: concise tokens not less than standard"

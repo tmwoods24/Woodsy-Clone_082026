@@ -307,3 +307,23 @@ def test_mhub_template_json_loads_and_validates():
     assert t.framework is not None
     assert len(t.framework.dimensions) == 5
     assert t.schema_version == "1.0.0"
+
+# =============================================================================
+# Tests 24–26: OutputStyleConfig.target_length
+# =============================================================================
+
+def test_output_style_config_default_target_length_is_standard():
+    s = OutputStyleConfig()
+    assert s.target_length == "standard"
+
+
+def test_output_style_config_accepts_concise_and_comprehensive():
+    s1 = OutputStyleConfig(target_length="concise")
+    assert s1.target_length == "concise"
+    s2 = OutputStyleConfig(target_length="comprehensive")
+    assert s2.target_length == "comprehensive"
+
+
+def test_output_style_config_rejects_invalid_target_length():
+    with pytest.raises(ValidationError):
+        OutputStyleConfig(target_length="verbose")

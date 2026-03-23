@@ -141,13 +141,23 @@ async def compile_rag_query(
 # T21 — depth_to_retrieval_params
 # =============================================================================
 
+_TARGET_LENGTH_MULTIPLIERS = {
+    "concise": 0.4,
+    "standard": 1.0,
+    "comprehensive": 1.5,
+}
+
+
 def depth_to_retrieval_params(
     depth: Literal["snapshot", "standard", "deep_dive"],
     section_id: str,
+    target_length: str = "standard",
 ) -> dict:
     """
     Returns retrieval parameters (top_k, output token budget, multi-query flag)
     scaled from the RAGConfig base values for the given section and depth.
+
+    target_length applies a global multiplier to max_output_tokens only.
     """
     from rag_config import RAGConfig
 
@@ -159,19 +169,21 @@ def depth_to_retrieval_params(
     lookup_key = defn.canonical_name if defn else section_id
     base_top_k = cfg.section_top_k.get(lookup_key, cfg.top_k_retrieval)
 
+    length_mult = _TARGET_LENGTH_MULTIPLIERS.get(target_length, 1.0)
+
     if depth == "snapshot":
         scaled = max(int(base_top_k * 0.4), 3)
         return {
             "top_k_per_query": scaled,
             "total_top_k": scaled,
-            "max_output_tokens": 800,
+            "max_output_tokens": int(800 * length_mult),
             "use_multi_query": False,
         }
     elif depth == "standard":
         return {
             "top_k_per_query": base_top_k,
             "total_top_k": base_top_k,
-            "max_output_tokens": 2000,
+            "max_output_tokens": int(2000 * length_mult),
             "use_multi_query": False,
         }
     else:  # deep_dive
@@ -179,7 +191,7 @@ def depth_to_retrieval_params(
         return {
             "top_k_per_query": scaled,
             "total_top_k": scaled,
-            "max_output_tokens": 3500,
+            "max_output_tokens": int(3500 * length_mult),
             "use_multi_query": True,
         }
 
@@ -324,8 +336,12 @@ async def compile_template_for_generation(
             section, base_queries, keyword_cache
         )
 
-        # c. Retrieval parameters scaled by depth
-        retrieval_params[sid] = depth_to_retrieval_params(section.depth, sid)
+        # c. Retrieval parameters scaled by depth and target_length
+        retrieval_params[sid] = depth_to_retrieval_params(
+            section.depth,
+            sid,
+            template_config.output_style.target_length,
+        )
 
     return {
         "runnable_sections": runnable_sections,

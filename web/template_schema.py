@@ -245,6 +245,7 @@ class OutputStyleConfig(BaseModel):
     citation_style: Literal["inline", "footnote", "none"] = "inline"
     citation_format: str = "({category}, {document_name}, pg. {page})"
     tone: Literal["neutral_analytical", "direct", "conservative"] = "neutral_analytical"
+    target_length: Literal["concise", "standard", "comprehensive"] = "standard"
     add_cross_section_analysis: bool = True
     add_coherence_note: bool = True
     cross_section_checks: List[str] = Field(default_factory=lambda: [
