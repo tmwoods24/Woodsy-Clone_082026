@@ -222,8 +222,8 @@ CREATE TABLE IF NOT EXISTS novel_sections (
 """
 
 SEED_PLANS = [
-    ("plan_pony",     "Pony",     1400,  1,  100, None, "[]", 0),
-    ("plan_centaur",  "Centaur",  2900,  5,  200, None, "[]", 0),
+    ("plan_pony",     "Pony",     1400,  1,  100,  1, "[]", 0),
+    ("plan_centaur",  "Centaur",  2900,  5,  200,  3, "[]", 0),
     ("plan_unicorn",  "Unicorn",  5900, 10,  600, None, "[]", 1),
 ]
 

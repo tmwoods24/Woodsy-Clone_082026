@@ -1445,6 +1445,10 @@ async def guided_setup(request: Request):
         raise HTTPException(status_code=401, detail="Not authenticated")
     user_email = get_current_user_email(request)
 
+    limit_err = await _check_template_limit(user_email)
+    if limit_err is not None:
+        return limit_err
+
     try:
         body = await request.json()
     except Exception:
@@ -1576,6 +1580,10 @@ async def analyze_memo(request: Request, memo_file: UploadFile = File(...)):
         raise HTTPException(status_code=401, detail="Not authenticated")
     user_email = get_current_user_email(request)
 
+    limit_err = await _check_template_limit(user_email)
+    if limit_err is not None:
+        return limit_err
+
     original_filename = memo_file.filename or "memo"
     ext = Path(original_filename).suffix.lower()
     if ext not in (".pdf", ".docx"):
@@ -1691,12 +1699,55 @@ async def admin_update_novel_section_prompt(request: Request, section_id: str):
     return JSONResponse({"status": "updated"})
 
 
+async def _check_template_limit(user_email: str):
+    """
+    Returns a 429 JSONResponse if the user is at or over their template limit,
+    otherwise returns None. Intended to be called at the top of every endpoint
+    that creates a template.
+    """
+    plan = await get_user_plan(user_email)
+    template_limit = plan.get("template_limit") if plan else None
+    if template_limit is None:
+        return None  # unlimited
+    rows = await list_templates(user_email=user_email)
+    current = sum(1 for r in rows if not r.get("is_system"))
+    if current >= template_limit:
+        return JSONResponse(
+            {"error": "template_limit_reached", "limit": template_limit, "current": current},
+            status_code=429,
+        )
+    return None
+
+
+@router.get("/templates/quota")
+async def get_template_quota(request: Request):
+    """Return the user's template limit, usage, and remaining allowance."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+    plan = await get_user_plan(user_email)
+    template_limit = plan.get("template_limit") if plan else None
+    rows = await list_templates(user_email=user_email)
+    templates_used = sum(1 for r in rows if not r.get("is_system"))
+    templates_remaining = None if template_limit is None else max(0, template_limit - templates_used)
+    return JSONResponse({
+        "template_limit": template_limit,
+        "templates_used": templates_used,
+        "templates_remaining": templates_remaining,
+    })
+
+
 @router.post("/templates", status_code=201)
 async def create_template_endpoint(request: Request):
     """Create a new user template. Validates against TemplateConfig schema."""
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Not authenticated")
     user_email = get_current_user_email(request)
+
+    limit_err = await _check_template_limit(user_email)
+    if limit_err is not None:
+        return limit_err
+
     body = await request.json()
 
     # Validate all section_ids are registered
