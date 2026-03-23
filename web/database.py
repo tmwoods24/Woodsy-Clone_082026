@@ -1622,8 +1622,13 @@ async def list_templates(user_email: str, org_id: str | None = None) -> list[dic
         try:
             config = json.loads(raw_config)
             d["guided_route_tags"] = config.get("guided_route_tags")
+            sections = config.get("sections", [])
+            d["section_count"] = sum(1 for s in sections if s.get("enabled", True))
+            d["target_length"] = config.get("output_style", {}).get("target_length", "standard")
         except Exception:
             d["guided_route_tags"] = None
+            d["section_count"] = 0
+            d["target_length"] = "standard"
         results.append(d)
     return results
 
