@@ -278,6 +278,7 @@ class GuidedRouteTags(BaseModel):
     # snake_case focus ID e.g. "technology_infrastructure"
     diligence_lenses: List[str] = Field(default_factory=list)
     # list of selected lens_ids e.g. ["net_retention_expansion", "enterprise_sales_efficiency"]
+    sub_vertical: str = Field(default="")
 
     @field_validator("verticals")
     @classmethod

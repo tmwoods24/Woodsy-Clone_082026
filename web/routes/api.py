@@ -1458,6 +1458,7 @@ async def guided_setup(request: Request):
     if not stage:
         return JSONResponse({"error": "stage is required"}, status_code=400)
 
+    name = body.get("name", "").strip()
     tech_stack = body.get("tech_stack") or []
     focus_category = body.get("focus_category") or ""
     sub_vertical = body.get("sub_vertical") or ""
@@ -1500,7 +1501,7 @@ async def guided_setup(request: Request):
                     status_code=400,
                 )
             base_config = TemplateConfig(
-                name=f"Guided: {focus_category or stage}",
+                name=name if name else f"Guided: {focus_category or stage}",
                 sections=sections,
             )
 
@@ -1531,10 +1532,11 @@ async def guided_setup(request: Request):
             tech_stack=tech_stack,
             focus_category=focus_category,
             diligence_lenses=diligence_lens_ids,
+            sub_vertical=sub_vertical,
         )
 
         # Update name and ownership
-        base_config.name = f"Guided: {focus_category or stage}"
+        base_config.name = name if name else f"Guided: {focus_category or stage}"
         base_config.created_by = user_email
 
         # Step 8: save
