@@ -88,7 +88,7 @@ async def test_total_system_templates_count(db):
             "SELECT COUNT(*) FROM templates WHERE is_system = 1"
         ) as cursor:
             count = (await cursor.fetchone())[0]
-    assert count == 9  # mhub + 8 generated
+    assert count == 10  # mhub + 9 generated
 
 
 async def test_all_system_templates_have_null_user_email(db):
@@ -98,7 +98,7 @@ async def test_all_system_templates_have_null_user_email(db):
             "SELECT id, user_email FROM templates WHERE is_system = 1"
         ) as cursor:
             rows = await cursor.fetchall()
-    assert len(rows) == 9
+    assert len(rows) == 10
     for row in rows:
         assert row[1] is None, f"Expected NULL user_email on system template {row[0]}"
 
@@ -158,7 +158,7 @@ async def test_all_seeded_templates_valid(db):
         conn.row_factory = aiosqlite.Row
         async with conn.execute("SELECT id, config FROM templates WHERE is_system = 1") as cursor:
             rows = await cursor.fetchall()
-    assert len(rows) == 9
+    assert len(rows) == 10
     for row in rows:
         data = json.loads(row["config"])
         t = TemplateConfig(**data)  # should not raise

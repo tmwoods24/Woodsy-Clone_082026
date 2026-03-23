@@ -1515,6 +1515,7 @@ async def seed_system_templates(db):
         ("system-seed-ai",            "seed",     "ai-ml",     software_framework),
         ("system-series-a-hardware",  "series-a", "hardware",  hardware_framework),
         ("system-series-a-software",  "series-a", "software",  software_framework),
+        ("system-series-a-ai",        "series-a", "ai-ml",     software_framework),
     ]
 
     for tmpl_id, stage, focus, framework in matrix:
