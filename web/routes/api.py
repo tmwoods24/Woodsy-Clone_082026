@@ -1522,6 +1522,7 @@ async def suggest_verticals(request: Request):
             stripped = stripped.split("\n", 1)[-1]
             stripped = stripped.rsplit("```", 1)[0].strip()
         raw_suggestions = _json.loads(stripped)
+        logging.info(f"suggest-verticals parsed LLM response: {raw_suggestions}")
     except Exception:
         logging.exception("suggest-verticals LLM call failed")
         return JSONResponse(
@@ -1538,9 +1539,11 @@ async def suggest_verticals(request: Request):
 
         focus_data = DILIGENCE_LENS_CATALOG.get(focus_id)
         if focus_data is None:
+            logging.warning(f"suggest-verticals: invalid focus_id '{focus_id}', skipping")
             continue
         vert_data = focus_data.get("verticals", {}).get(vertical_id)
         if vert_data is None:
+            logging.warning(f"suggest-verticals: invalid vertical_id '{vertical_id}' for focus '{focus_id}', skipping")
             continue
 
         valid_lens_map = {l["lens_id"]: l["label"] for l in vert_data.get("lenses", [])}
