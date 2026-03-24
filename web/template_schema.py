@@ -316,6 +316,7 @@ class TemplateConfig(BaseModel):
         "use_enrichment": True,
         "parallel_section_extraction": True,
     })
+    deal_profile_chat: Optional[dict] = None
 
     @field_validator("name", mode="before")
     @classmethod
