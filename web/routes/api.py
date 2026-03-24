@@ -1476,31 +1476,36 @@ async def suggest_verticals(request: Request):
                 "lens_summary": lens_names,
             })
 
-    # Group by focus for the prompt
+    # Group by focus_id for the prompt
     grouped: dict = {}
     for item in catalog_summary:
-        grouped.setdefault(item["focus_label"], []).append(item)
+        grouped.setdefault(item["focus_id"], []).append(item)
 
     formatted_lines = []
-    for focus_label, items in grouped.items():
-        formatted_lines.append(focus_label + ":")
+    for focus_id_key, items in grouped.items():
+        focus_label = items[0]["focus_label"]
+        formatted_lines.append(f"{focus_id_key} ({focus_label}):")
         for item in items:
             lenses_str = ", ".join(item["lens_summary"])
             formatted_lines.append(
                 f"  - {item['vertical_id']} ({item['vertical_label']}): {lenses_str}"
             )
+        formatted_lines.append("")
     formatted_catalog = "\n".join(formatted_lines)
 
     system_prompt = (
         "You are a venture capital investment analyst. Given a description of a fund's "
         "thesis or a specific deal, select the 5 most relevant sub-verticals from the "
         "catalog below, and for each one pick the 2-3 most relevant diligence lenses.\n\n"
+        "IMPORTANT: Use the exact snake_case IDs shown before the parentheses — NOT the "
+        "human-readable labels. For example use \"climate_energy\" not \"Climate & Energy\", "
+        "use \"carbon_capture\" not \"Carbon Capture & Removal\".\n\n"
         "Available sub-verticals and their lenses (grouped by focus category):\n\n"
         + formatted_catalog
-        + "\n\nRespond in JSON format only. No markdown, no explanation, just the JSON array:\n"
+        + "\nRespond in JSON format only. No markdown, no explanation, just the JSON array:\n"
         '[\n'
-        '  {"focus_id": "...", "vertical_id": "...", "lens_ids": ["lens_id_1", "lens_id_2"], '
-        '"rationale": "One sentence why"},\n'
+        '  {"focus_id": "climate_energy", "vertical_id": "carbon_capture", '
+        '"lens_ids": ["lens_id_1", "lens_id_2"], "rationale": "One sentence why"},\n'
         '  ...5 total\n'
         ']'
     )
