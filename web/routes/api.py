@@ -1515,7 +1515,13 @@ async def suggest_verticals(request: Request):
             messages=[{"role": "user", "content": description}],
         )
         response_text = message.content[0].text
-        raw_suggestions = _json.loads(response_text)
+        logging.info(f"suggest-verticals raw LLM response: {response_text[:500]}")
+        # Strip markdown code fences if present (e.g. ```json ... ```)
+        stripped = response_text.strip()
+        if stripped.startswith("```"):
+            stripped = stripped.split("\n", 1)[-1]
+            stripped = stripped.rsplit("```", 1)[0].strip()
+        raw_suggestions = _json.loads(stripped)
     except Exception:
         logging.exception("suggest-verticals LLM call failed")
         return JSONResponse(
