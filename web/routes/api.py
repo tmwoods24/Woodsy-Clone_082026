@@ -1433,6 +1433,127 @@ async def get_diligence_lenses(request: Request, focus_id: str = "", vertical_id
     return JSONResponse({"focus_id": focus_id, "vertical_id": vertical_id, "lenses": lenses})
 
 
+@router.post("/templates/suggest-verticals")
+async def suggest_verticals(request: Request):
+    """
+    Takes a free-text fund thesis description and returns the 5 most relevant
+    sub-verticals from DILIGENCE_LENS_CATALOG, with 2-3 recommended lens_ids each.
+    Uses a single Haiku LLM call to do the ranking.
+    Auth required.
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+    description = (body.get("description") or "").strip()
+    if not description:
+        return JSONResponse({"error": "description is required"}, status_code=400)
+    description = description[:500]
+
+    from web.diligence_lens_catalog import DILIGENCE_LENS_CATALOG
+    import json as _json
+
+    # Build flat catalog summary and formatted prompt section
+    catalog_summary = []
+    for focus_id, focus_data in DILIGENCE_LENS_CATALOG.items():
+        if focus_id == "other":
+            continue
+        for vert_id, vert_data in focus_data.get("verticals", {}).items():
+            lens_names = [
+                l["lens_id"] + " (" + l["label"] + ")"
+                for l in vert_data.get("lenses", [])
+            ]
+            catalog_summary.append({
+                "focus_id": focus_id,
+                "focus_label": focus_data["focus_label"],
+                "vertical_id": vert_id,
+                "vertical_label": vert_data["vertical_label"],
+                "lens_summary": lens_names,
+            })
+
+    # Group by focus for the prompt
+    grouped: dict = {}
+    for item in catalog_summary:
+        grouped.setdefault(item["focus_label"], []).append(item)
+
+    formatted_lines = []
+    for focus_label, items in grouped.items():
+        formatted_lines.append(focus_label + ":")
+        for item in items:
+            lenses_str = ", ".join(item["lens_summary"])
+            formatted_lines.append(
+                f"  - {item['vertical_id']} ({item['vertical_label']}): {lenses_str}"
+            )
+    formatted_catalog = "\n".join(formatted_lines)
+
+    system_prompt = (
+        "You are a venture capital investment analyst. Given a description of a fund's "
+        "thesis or a specific deal, select the 5 most relevant sub-verticals from the "
+        "catalog below, and for each one pick the 2-3 most relevant diligence lenses.\n\n"
+        "Available sub-verticals and their lenses (grouped by focus category):\n\n"
+        + formatted_catalog
+        + "\n\nRespond in JSON format only. No markdown, no explanation, just the JSON array:\n"
+        '[\n'
+        '  {"focus_id": "...", "vertical_id": "...", "lens_ids": ["lens_id_1", "lens_id_2"], '
+        '"rationale": "One sentence why"},\n'
+        '  ...5 total\n'
+        ']'
+    )
+
+    try:
+        import anthropic
+        client = anthropic.Anthropic()
+        message = client.messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=1000,
+            system=system_prompt,
+            messages=[{"role": "user", "content": description}],
+        )
+        response_text = message.content[0].text
+        raw_suggestions = _json.loads(response_text)
+    except Exception:
+        return JSONResponse(
+            {"suggestions": [], "error": "AI suggestions unavailable. Please select manually."}
+        )
+
+    # Validate and enrich each suggestion
+    suggestions = []
+    for item in raw_suggestions:
+        focus_id = item.get("focus_id", "")
+        vertical_id = item.get("vertical_id", "")
+        lens_ids = item.get("lens_ids", [])
+        rationale = item.get("rationale", "")
+
+        focus_data = DILIGENCE_LENS_CATALOG.get(focus_id)
+        if focus_data is None:
+            continue
+        vert_data = focus_data.get("verticals", {}).get(vertical_id)
+        if vert_data is None:
+            continue
+
+        valid_lens_map = {l["lens_id"]: l["label"] for l in vert_data.get("lenses", [])}
+        recommended_lenses = [
+            {"lens_id": lid, "label": valid_lens_map[lid]}
+            for lid in lens_ids
+            if lid in valid_lens_map
+        ]
+
+        suggestions.append({
+            "focus_id": focus_id,
+            "focus_label": focus_data["focus_label"],
+            "vertical_id": vertical_id,
+            "vertical_label": vert_data["vertical_label"],
+            "recommended_lenses": recommended_lenses,
+            "rationale": rationale,
+        })
+
+    return JSONResponse({"suggestions": suggestions})
+
+
 @router.post("/templates/guided-setup", status_code=201)
 async def guided_setup(request: Request):
     """
