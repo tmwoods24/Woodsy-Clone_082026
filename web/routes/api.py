@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import shutil
 import uuid
 import tempfile
@@ -1516,6 +1517,7 @@ async def suggest_verticals(request: Request):
         response_text = message.content[0].text
         raw_suggestions = _json.loads(response_text)
     except Exception:
+        logging.exception("suggest-verticals LLM call failed")
         return JSONResponse(
             {"suggestions": [], "error": "AI suggestions unavailable. Please select manually."}
         )
