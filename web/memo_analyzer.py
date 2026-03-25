@@ -58,9 +58,9 @@ def extract_memo_text(file_path: str) -> tuple[str, list[dict]]:
     from ingest import parse_pdf, parse_docx
 
     if ext == ".pdf":
-        chunks = parse_pdf(str(path), chunk_by_page=True)
+        chunks = parse_pdf(path, chunk_by_page=True)
     else:
-        chunks = parse_docx(str(path), chunk_by_heading=True)
+        chunks = parse_docx(path, chunk_by_heading=True)
 
     if len(chunks) < MIN_EXTRACTABLE_SECTIONS:
         raise PartialAnalysisError(
