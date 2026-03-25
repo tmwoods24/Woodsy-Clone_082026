@@ -29,6 +29,17 @@ class PartialAnalysisError(ValueError):
     pass
 
 
+def _strip_json_fences(text: str) -> str:
+    """Strip markdown code fences from LLM JSON responses."""
+    text = text.strip()
+    if text.startswith("```"):
+        # Remove opening fence (```json or ```)
+        text = text[text.index("\n") + 1:]
+    if text.endswith("```"):
+        text = text[:text.rindex("```")]
+    return text.strip()
+
+
 # =============================================================================
 # Text extraction
 # =============================================================================
@@ -96,7 +107,6 @@ def extract_memo_structure(full_text: str) -> dict:
 
     client = anthropic.Anthropic()
     truncated = full_text[:80_000]
-    logger.warning(f"Input text length: {len(full_text)} chars, truncated to: {min(len(full_text), 80_000)} chars")
 
     system_prompt = (
         "You are an expert VC investment analyst. You will be given the full text of an investment memo.\n"
@@ -117,7 +127,6 @@ def extract_memo_structure(full_text: str) -> dict:
         "Return only the JSON object.\n\n"
         f"MEMO TEXT:\n{truncated}"
     )
-    logger.warning(f"Prompt first 200 chars: {repr(user_prompt[:200])}")
 
     def _call(extra_instruction: str = "") -> str:
         prompt = user_prompt if not extra_instruction else user_prompt + f"\n\n{extra_instruction}"
@@ -129,13 +138,11 @@ def extract_memo_structure(full_text: str) -> dict:
         )
         return response.content[0].text.strip()
 
-    raw = _call()
-    logger.warning(f"Structure extraction raw response (attempt 1): {repr(raw[:500])}")
+    raw = _strip_json_fences(_call())
     try:
         return json.loads(raw)
     except json.JSONDecodeError:
-        raw2 = _call("IMPORTANT: Return only a valid JSON object with no preamble or markdown.")
-        logger.warning(f"Structure extraction raw response (attempt 2): {repr(raw2[:500])}")
+        raw2 = _strip_json_fences(_call("IMPORTANT: Return only a valid JSON object with no preamble or markdown."))
         try:
             return json.loads(raw2)
         except json.JSONDecodeError as e:
