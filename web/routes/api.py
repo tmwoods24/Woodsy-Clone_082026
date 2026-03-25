@@ -1570,6 +1570,72 @@ async def suggest_verticals(request: Request):
     return JSONResponse({"suggestions": suggestions})
 
 
+@router.post("/templates/synthesize-emphasis")
+async def synthesize_emphasis(request: Request):
+    """
+    Takes multiple emphasis strings for the same section and synthesizes them
+    into one coherent instruction under 500 characters using Haiku.
+    Auth required.
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+    section_id = (body.get("section_id") or "").strip()
+    section_name = (body.get("section_name") or "").strip()
+    emphasis_strings = body.get("emphasis_strings") or []
+
+    if not section_id:
+        return JSONResponse({"error": "section_id is required"}, status_code=400)
+    if not section_name:
+        return JSONResponse({"error": "section_name is required"}, status_code=400)
+    if not isinstance(emphasis_strings, list) or len(emphasis_strings) < 2:
+        return JSONResponse({"error": "emphasis_strings must contain at least 2 items"}, status_code=400)
+
+    from web.diligence_lens_defaults import _truncate_emphasis
+
+    user_message = "\n\n---\n\n".join(str(s) for s in emphasis_strings)
+
+    system_prompt = (
+        f'You are a venture capital diligence analyst. You are writing emphasis instructions '
+        f'for the "{section_name}" section of an investment memo template. Emphasis instructions '
+        f'guide the AI on what to focus on when analyzing source materials for this section.\n\n'
+        f'You have been given multiple emphasis instructions that need to be combined into a '
+        f'single coherent instruction. Synthesize them into one clear, specific instruction that '
+        f'captures the most important analytical angles from all inputs.\n\n'
+        f'Rules:\n'
+        f'- Maximum 500 characters\n'
+        f'- Write as a direct instruction (e.g. "Assess...", "Evaluate...", "Flag...")\n'
+        f'- Prioritize the most specific and actionable guidance\n'
+        f'- Do not repeat the same point in different words\n'
+        f'- Output ONLY the synthesized instruction text, nothing else'
+    )
+
+    try:
+        import anthropic
+        client = anthropic.Anthropic()
+        message = client.messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=300,
+            system=system_prompt,
+            messages=[{"role": "user", "content": user_message}],
+        )
+        synthesized = message.content[0].text.strip()[:500]
+        return JSONResponse({"section_id": section_id, "synthesized_emphasis": synthesized})
+    except Exception:
+        logging.exception("synthesize-emphasis LLM call failed")
+        fallback = _truncate_emphasis(str(emphasis_strings[0]))
+        return JSONResponse({
+            "section_id": section_id,
+            "synthesized_emphasis": fallback,
+            "fallback": True,
+        })
+
+
 @router.post("/templates/guided-setup", status_code=201)
 async def guided_setup(request: Request):
     """
