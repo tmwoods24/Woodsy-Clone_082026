@@ -247,6 +247,10 @@ async def init_db():
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             SEED_PLANS,
         )
+        # Patch rows seeded before template_limit column existed
+        await db.execute("UPDATE plans SET template_limit = 1 WHERE id = 'plan_pony' AND template_limit IS NULL")
+        await db.execute("UPDATE plans SET template_limit = 3 WHERE id = 'plan_centaur' AND template_limit IS NULL")
+        await db.commit()
         await db.execute(CREATE_TOPUP_LOG_TABLE)
         await db.execute(CREATE_DEMO_INVITES_TABLE)
         await db.execute(CREATE_TEMPLATES_TABLE)
