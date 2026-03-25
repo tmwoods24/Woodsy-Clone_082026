@@ -496,14 +496,23 @@ def run_memo_analysis(job_id: str, file_path: str, user_email: str) -> None:
     # ── Step 4: Infer emphasis ────────────────────────────────────────────────
     _update(progress_pct=50, current_step="Inferring section emphasis")
     emphasis_map: dict[str, str] = {}
-    for r in match_results:
-        if not r["matched"]:
-            continue
-        emphasis = infer_section_emphasis(
-            r["section_id"], r["canonical_name"], r["content_sample"]
-        )
-        if emphasis:
-            emphasis_map[r["section_id"]] = emphasis
+    matched = [r for r in match_results if r["matched"]]
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        futures = {
+            executor.submit(
+                infer_section_emphasis,
+                m["section_id"],
+                m["canonical_name"],
+                m["content_sample"],
+            ): m["section_id"]
+            for m in matched
+        }
+        for future in as_completed(futures):
+            section_id = futures[future]
+            emphasis = future.result()
+            if emphasis:
+                emphasis_map[section_id] = emphasis
 
     # ── Step 5: Process novel sections ───────────────────────────────────────
     _update(progress_pct=65, current_step="Processing novel sections")
