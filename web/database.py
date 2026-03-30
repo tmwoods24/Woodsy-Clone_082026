@@ -202,7 +202,9 @@ CREATE TABLE IF NOT EXISTS memo_analysis_jobs (
     error             TEXT,
     template_id       TEXT,
     created_at        TEXT DEFAULT (datetime('now')),
-    completed_at      TEXT
+    completed_at      TEXT,
+    stage             TEXT,
+    focus_category    TEXT
 )
 """
 
@@ -1917,14 +1919,16 @@ async def set_template_org(template_id: str, org_id: str | None) -> dict | None:
 # =============================================================================
 
 async def create_memo_analysis_job(job_id: str, user_email: str,
-                                    original_filename: str, file_path: str) -> dict:
+                                    original_filename: str, file_path: str,
+                                    stage: str = None,
+                                    focus_category: str = None) -> dict:
     async with aiosqlite.connect(str(DB_PATH)) as db:
         db.row_factory = aiosqlite.Row
         await db.execute(
             """INSERT INTO memo_analysis_jobs
-               (id, user_email, original_filename, file_path, status)
-               VALUES (?, ?, ?, ?, 'pending')""",
-            (job_id, user_email, original_filename, file_path),
+               (id, user_email, original_filename, file_path, status, stage, focus_category)
+               VALUES (?, ?, ?, ?, 'pending', ?, ?)""",
+            (job_id, user_email, original_filename, file_path, stage, focus_category),
         )
         await db.commit()
         async with db.execute(

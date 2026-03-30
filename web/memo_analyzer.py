@@ -95,7 +95,7 @@ def extract_memo_text(file_path: str) -> tuple[str, list[dict]]:
 # Structure extraction
 # =============================================================================
 
-def extract_memo_structure(full_text: str) -> dict:
+def extract_memo_structure(full_text: str, stage: str = "", focus_category: str = "") -> dict:
     """
     Single LLM call to extract the memo's section structure, framework hints,
     citation style, tone, and word count.
@@ -112,6 +112,11 @@ def extract_memo_structure(full_text: str) -> dict:
         "You are an expert VC investment analyst. You will be given the full text of an investment memo.\n"
         "Extract the memo's structure and return ONLY a valid JSON object — no preamble, no markdown fences."
     )
+    if stage or focus_category:
+        system_prompt += (
+            f"\nFund context: {stage} stage investor focused on "
+            f"{focus_category.replace('_', ' ')}."
+        )
     user_prompt = (
         "Analyze this investment memo and return a JSON object with exactly these keys:\n\n"
         '"sections": array of objects, each with:\n'
@@ -124,6 +129,8 @@ def extract_memo_structure(full_text: str) -> dict:
         '"citation_style": one of "inline", "footnote", "endnote", "none" — your best assessment\n\n'
         '"tone": one of "formal", "analytical", "conversational" — your best assessment\n\n'
         '"total_word_count": approximate integer\n\n'
+        '"inferred_tech_stack": array of 1-3 strings from ["hardware", "software", "ai-ml", "marketplace", "biotech"] — best assessment of primary tech stack(s)\n\n'
+        '"inferred_sub_vertical": the most specific sub-vertical within the focus area as a short string, or null\n\n'
         "Return only the JSON object.\n\n"
         f"MEMO TEXT:\n{truncated}"
     )
@@ -250,7 +257,8 @@ def match_sections_to_registry(extracted_sections: list[dict]) -> list[dict]:
 # =============================================================================
 
 def infer_section_emphasis(section_id: str, canonical_name: str,
-                            content_sample: str) -> Optional[str]:
+                            content_sample: str,
+                            investor_profile: dict = None) -> Optional[str]:
     """
     Use Haiku to infer a 1-2 sentence emphasis instruction for a matched section.
     Returns None on any failure (timeout, API error, etc.).
@@ -259,15 +267,38 @@ def infer_section_emphasis(section_id: str, canonical_name: str,
 
     try:
         client = anthropic.Anthropic()
+
+        profile_context = ""
+        if investor_profile:
+            parts = []
+            if investor_profile.get("stage"):
+                parts.append(f"{investor_profile['stage']} stage")
+            if investor_profile.get("focus_category"):
+                parts.append(f"{investor_profile['focus_category'].replace('_', ' ')} focused")
+            tech_stack = investor_profile.get("tech_stack") or []
+            if tech_stack:
+                parts.append(f"tech stack: {', '.join(tech_stack)}")
+            if parts:
+                profile_context = f"Fund profile: {', '.join(parts)}.\n\n"
+
         prompt = (
-            f'You are helping configure a VC investment memo template.\n\n'
-            f'The section "{canonical_name}" in an existing fund\'s memo contains this content:\n'
-            f"---\n{content_sample}\n---\n\n"
-            f"Write a single emphasis instruction (1-2 sentences, max 200 characters) that tells "
-            f"a future analyst what this fund specifically cares about in this section. Write it as "
-            f"an instruction, starting with an action verb. Example: \"Flag whether founder vesting "
-            f"schedules are in place and note any cliff periods.\"\n\n"
-            f"Return only the instruction string — no quotes, no explanation."
+            f'You are helping configure a VC investment memo template for a fund.\n\n'
+            f'{profile_context}'
+            f'Below is a section called "{canonical_name}" from one of the fund\'s existing memos. '
+            f'The memo covers a specific portfolio company — ignore all company-specific details '
+            f'(product names, technologies, markets, financials). Instead, study HOW the analyst '
+            f'approached this section: what analytical questions they asked, what dimensions they '
+            f'probed, what risks they surfaced, what evidence they sought.\n\n'
+            f'SECTION CONTENT:\n---\n{content_sample}\n---\n\n'
+            f'Write a single emphasis instruction (1-2 sentences, max 200 characters) that captures '
+            f'this fund\'s analytical priorities for "{canonical_name}" in a way that would apply to '
+            f'ANY company in their portfolio — not just this one. Write it as an instruction starting '
+            f'with an action verb.\n\n'
+            f'Good example (transferable): "Probe whether founders have operator-profile experience '
+            f'in the target industry and flag any bandwidth concerns from parallel commitments."\n'
+            f'Bad example (company-specific): "Assess the cementitious chemistry differentiation '
+            f'and quantify carbon reduction versus Portland cement."\n\n'
+            f'Return only the instruction string — no quotes, no explanation.'
         )
         response = client.messages.create(
             model=HAIKU_MODEL,
@@ -441,7 +472,8 @@ def notify_user_section_approved(user_email: str, section_id: str,
 # Main orchestrator
 # =============================================================================
 
-def run_memo_analysis(job_id: str, file_path: str, user_email: str) -> None:
+def run_memo_analysis(job_id: str, file_path: str, user_email: str,
+                      stage: str = "", focus_category: str = "") -> None:
     """
     Main analysis orchestrator. Runs in a background thread.
     Uses update_memo_analysis_job_sync for all progress updates.
@@ -482,12 +514,20 @@ def run_memo_analysis(job_id: str, file_path: str, user_email: str) -> None:
     # ── Step 2: Extract structure ─────────────────────────────────────────────
     _update(progress_pct=20, current_step="Extracting memo structure")
     try:
-        structure = extract_memo_structure(full_text)
+        structure = extract_memo_structure(full_text, stage=stage, focus_category=focus_category)
     except Exception as e:
         _update(status="failed", error=str(e))
         return
 
     extracted_sections = structure.get("sections") or []
+    inferred_tech_stack = structure.get("inferred_tech_stack") or []
+    inferred_sub_vertical = structure.get("inferred_sub_vertical") or ""
+    investor_profile = {
+        "stage": stage,
+        "focus_category": focus_category,
+        "tech_stack": inferred_tech_stack,
+        "sub_vertical": inferred_sub_vertical,
+    }
 
     # ── Step 3: Match sections ────────────────────────────────────────────────
     _update(progress_pct=40, current_step="Matching sections to registry")
@@ -505,6 +545,7 @@ def run_memo_analysis(job_id: str, file_path: str, user_email: str) -> None:
                 m["section_id"],
                 m["canonical_name"],
                 m["content_sample"],
+                investor_profile,
             ): m["section_id"]
             for m in matched
         }
@@ -576,6 +617,10 @@ def run_memo_analysis(job_id: str, file_path: str, user_email: str) -> None:
         "framework_extracted": template_config.framework is not None,
         "word_count": structure.get("total_word_count", 0),
         "partial_analysis": sections_matched < MIN_EXTRACTABLE_SECTIONS,
+        "inferred_tech_stack": inferred_tech_stack,
+        "inferred_sub_vertical": inferred_sub_vertical,
+        "stage": stage,
+        "focus_category": focus_category,
     }
     _update(
         status="completed",
@@ -585,3 +630,80 @@ def run_memo_analysis(job_id: str, file_path: str, user_email: str) -> None:
         template_id=template_id,
         completed_at=datetime.utcnow().isoformat(),
     )
+
+
+# =============================================================================
+# Confirm / re-run emphasis with verified investor profile
+# =============================================================================
+
+def re_run_emphasis_with_profile(result: dict, confirmed_profile: dict,
+                                  user_email: str) -> str:
+    """
+    Re-run emphasis inference using a confirmed investor profile, then patch
+    the emphasis fields on the existing template in-place.
+
+    Returns the template_id string.
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from web.database import get_template, update_template
+
+    template_id = result["template_id"]
+
+    # ── Fetch the existing template config ───────────────────────────────────
+    loop = asyncio.new_event_loop()
+    try:
+        template_row = loop.run_until_complete(get_template(template_id))
+    finally:
+        loop.close()
+
+    if template_row is None:
+        raise ValueError(f"Template {template_id} not found")
+
+    config_dict = json.loads(template_row["config"])
+
+    # ── Reconstruct minimal match_results from enabled sections ──────────────
+    sections = config_dict.get("sections") or []
+    match_results = [
+        {
+            "matched": True,
+            "section_id": s["section_id"],
+            "canonical_name": s["section_id"].replace("_", " ").title(),
+            "content_sample": "",
+        }
+        for s in sections
+        if s.get("enabled", True)
+    ]
+
+    # ── Re-run emphasis in parallel ───────────────────────────────────────────
+    emphasis_map: dict[str, str] = {}
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        futures = {
+            executor.submit(
+                infer_section_emphasis,
+                m["section_id"],
+                m["canonical_name"],
+                m["content_sample"],
+                confirmed_profile,
+            ): m["section_id"]
+            for m in match_results
+        }
+        for future in as_completed(futures):
+            section_id = futures[future]
+            emphasis = future.result()
+            if emphasis:
+                emphasis_map[section_id] = emphasis
+
+    # ── Patch emphasis on existing config and save ────────────────────────────
+    for s in sections:
+        sid = s.get("section_id")
+        if sid in emphasis_map:
+            s["emphasis"] = emphasis_map[sid]
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(update_template(template_id, config_dict, user_email))
+    finally:
+        loop.close()
+
+    return template_id

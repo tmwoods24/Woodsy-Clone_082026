@@ -63,6 +63,15 @@ async def memo_analyze_page(request: Request):
     return templates.TemplateResponse("memo_analyze.html", {"request": request})
 
 
+@router.get("/templates/analyze-memo/confirm/{job_id}", response_class=HTMLResponse)
+async def memo_analyze_confirm_page(request: Request, job_id: str):
+    if not is_authenticated(request):
+        return RedirectResponse(url="/login", status_code=303)
+    return templates.TemplateResponse(
+        "memo_analyze_confirm.html", {"request": request, "job_id": job_id}
+    )
+
+
 @router.get("/templates/editor/{template_id}", response_class=HTMLResponse)
 async def template_editor_page(request: Request, template_id: str):
     if not is_authenticated(request):

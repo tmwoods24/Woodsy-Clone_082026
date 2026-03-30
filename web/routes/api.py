@@ -1794,6 +1794,10 @@ async def analyze_memo(request: Request, memo_file: UploadFile = File(...)):
     if limit_err is not None:
         return limit_err
 
+    form = await request.form()
+    stage = form.get("stage", "") or None
+    focus_category = form.get("focus_category", "") or None
+
     original_filename = memo_file.filename or "memo"
     ext = Path(original_filename).suffix.lower()
     if ext not in (".pdf", ".docx"):
@@ -1808,12 +1812,14 @@ async def analyze_memo(request: Request, memo_file: UploadFile = File(...)):
     with open(save_path, "wb") as f:
         f.write(contents)
 
-    await create_memo_analysis_job(job_id, user_email, original_filename, str(save_path))
+    await create_memo_analysis_job(job_id, user_email, original_filename, str(save_path),
+                                   stage=stage, focus_category=focus_category)
 
     from web.memo_analyzer import run_memo_analysis
     thread = threading.Thread(
         target=run_memo_analysis,
         args=(job_id, str(save_path), user_email),
+        kwargs={"stage": stage, "focus_category": focus_category},
         daemon=True,
     )
     thread.start()
@@ -1854,6 +1860,39 @@ async def get_memo_analysis_job_endpoint(request: Request, job_id: str):
         except Exception:
             job["result"] = None
     return JSONResponse(job)
+
+
+@router.post("/templates/analyze-memo/{job_id}/confirm")
+async def confirm_memo_analysis(request: Request, job_id: str):
+    """Confirm analysis results and re-run emphasis with a verified deal profile."""
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+
+    job = await get_memo_analysis_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.get("user_email") != user_email:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    if job.get("status") != "completed":
+        raise HTTPException(status_code=400, detail="Job not completed")
+
+    body = await request.json()
+    confirmed_profile = {
+        "stage": body.get("stage") or job.get("stage"),
+        "focus_category": body.get("focus_category") or job.get("focus_category"),
+        "tech_stack": body.get("tech_stack", []),
+        "sub_vertical": body.get("sub_vertical", ""),
+    }
+
+    result = json.loads(job["result_json"])
+
+    from web.memo_analyzer import run_memo_analysis, re_run_emphasis_with_profile
+    template_id = await asyncio.to_thread(
+        re_run_emphasis_with_profile, result, confirmed_profile, user_email
+    )
+
+    return JSONResponse({"template_id": template_id})
 
 
 @router.get("/admin/novel-sections")
