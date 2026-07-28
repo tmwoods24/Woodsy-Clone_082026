@@ -25,7 +25,7 @@ from web.config import CHROMA_DB_DIR
 from web.database import (
     create_job, get_job, list_jobs, create_user, get_user, use_invite_code,
     create_invite_code, update_last_login, list_users,
-    update_user_tier, save_chat_message, get_chat_history, delete_job, rename_job,
+    update_user_tier, update_user_password, save_chat_message, get_chat_history, delete_job, rename_job,
     create_comparison, get_comparison, list_comparisons, delete_comparison,
     save_comparison_message, get_comparison_history, update_comparison_report_path,
     get_token_usage_summary,
@@ -97,6 +97,29 @@ async def generate_invite(request: Request):
         raise HTTPException(status_code=403, detail="Forbidden")
     code = await create_invite_code()
     return JSONResponse({"invite_code": code})
+
+
+@router.post("/admin/reset-password")
+async def admin_reset_password(request: Request):
+    """Reset a user's password. Requires APP_SECRET_KEY as authorization."""
+    body = await request.json()
+    secret = body.get("secret", "")
+    if secret != APP_SECRET_KEY:
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    email = body.get("email", "").strip().lower()
+    new_password = body.get("new_password", "")
+    if not email or not new_password:
+        return JSONResponse({"error": "Email and new_password are required"}, status_code=400)
+    if len(new_password) < 8:
+        return JSONResponse({"error": "Password must be at least 8 characters"}, status_code=400)
+
+    user = await get_user(email)
+    if not user:
+        return JSONResponse({"error": "No account with this email"}, status_code=404)
+
+    await update_user_password(email, hash_password(new_password))
+    return JSONResponse({"status": "ok"})
 
 
 

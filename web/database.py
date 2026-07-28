@@ -340,6 +340,14 @@ async def update_user_tier(email: str, tier: str):
         await db.commit()
 
 
+async def update_user_password(email: str, password_hash: str):
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute(
+            "UPDATE users SET password_hash = ? WHERE email = ?", (password_hash, email)
+        )
+        await db.commit()
+
+
 async def get_user(email: str) -> dict | None:
     async with aiosqlite.connect(str(DB_PATH)) as db:
         db.row_factory = aiosqlite.Row
