@@ -1097,7 +1097,16 @@ async def get_account_summary(user_email: str) -> dict:
 
         # --- Usage row ---
         if is_owner:
-            usage_row = {}  # owners have no usage row; credits derived from token_usage below
+            # Owners are never rate-limited, so they get no `usage` row (see check_entitlement's
+            # early return). Derive memo_runs_used by counting actual jobs in the same 30-day
+            # window used below for token_usage, rather than trusting a counter that's never
+            # incremented for this tier.
+            async with db.execute(
+                "SELECT COUNT(*) AS c FROM jobs WHERE user_email = ? AND created_at >= datetime('now', '-30 days')",
+                (user_email,),
+            ) as cur:
+                owner_job_count_row = await cur.fetchone()
+            usage_row = {"memo_runs_used": dict(owner_job_count_row)["c"] if owner_job_count_row else 0}
         elif is_demo:
             async with db.execute(
                 "SELECT * FROM usage WHERE user_email = ? AND period_start = 'demo'",
