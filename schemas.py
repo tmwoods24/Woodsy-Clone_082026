@@ -19,7 +19,8 @@ Sections:
 8. Investment/Program Fit (Optional)
 """
 
-from pydantic import BaseModel, Field
+import re
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Literal
 from datetime import date
 from enum import Enum
@@ -83,6 +84,20 @@ class DocumentChunk(BaseModel):
     metadata: dict = Field(default_factory=dict)
     chunk_id: Optional[str] = Field(default=None)
     embedding: Optional[List[float]] = Field(default=None)
+
+    @field_validator("content", "section_title", mode="before")
+    @classmethod
+    def _strip_lone_surrogates(cls, v):
+        """
+        Broken PDF font/CMap encodings can make pypdf (and similar extractors)
+        emit unpaired UTF-16 surrogate codepoints. These can't be encoded as
+        UTF-8, which crashes both the outbound LLM request and later file
+        writes — strip them at ingestion, before any parser's output reaches
+        a prompt.
+        """
+        if isinstance(v, str):
+            return re.sub(r"[\ud800-\udfff]", "", v)
+        return v
 
     @property
     def priority(self) -> int:
