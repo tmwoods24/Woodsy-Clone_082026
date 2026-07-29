@@ -732,7 +732,7 @@ async def delete_comparison_endpoint(comparison_id: str, request: Request):
 
 @router.post("/comparisons/{comparison_id}/chat")
 async def comparison_chat(comparison_id: str, request: Request):
-    """Stream a comparison chat response (SSE). Uses Haiku."""
+    """Stream a comparison chat response (SSE). Model selectable via body["model"], defaults to Haiku."""
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Not authenticated")
 
@@ -747,7 +747,15 @@ async def comparison_chat(comparison_id: str, request: Request):
     if not user_message:
         raise HTTPException(status_code=400, detail="Empty message")
 
+    from web.comparison import stream_comparison_response, CHAT_MODEL
+    model_id = body.get("model", CHAT_MODEL)
+
     if user_email:
+        _ok, _reason, _extra = await check_entitlement(user_email, f"model:{model_id}")
+        if not _ok:
+            if _reason == "model_not_allowed":
+                return JSONResponse({"error": "model_not_allowed", "allowed_models": _extra["allowed_models"]}, status_code=403)
+            raise HTTPException(status_code=403, detail=_reason)
         _ok, _reason, _extra = await check_entitlement(user_email, "chat_query")
         if not _ok:
             return JSONResponse({"error": "insufficient_credits", "credits_remaining": 0}, status_code=402)
@@ -755,10 +763,8 @@ async def comparison_chat(comparison_id: str, request: Request):
     # Save user message
     await save_comparison_message(comparison_id, "user", user_message)
 
-    from web.comparison import stream_comparison_response
-
     return StreamingResponse(
-        stream_comparison_response(comparison_id, user_message, user_email=user_email),
+        stream_comparison_response(comparison_id, user_message, user_email=user_email, model_id=model_id),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

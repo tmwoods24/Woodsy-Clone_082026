@@ -3,7 +3,7 @@ Deal Comparison module for side-by-side analysis of multiple investment memos.
 
 Provides:
 - Multi-memo context assembly with dynamic compression
-- Streaming comparison chat (Haiku, hardcoded)
+- Streaming comparison chat (model selectable per request, defaults to Haiku)
 - Comparison DOCX report generation (mechanical tables + Sonnet observations)
 """
 
@@ -29,11 +29,11 @@ from web.auth import calculate_credits
 from web.guardrails import check_guardrail
 
 # ---------------------------------------------------------------------------
-# Models (hardcoded per requirement)
+# Models
 # ---------------------------------------------------------------------------
 
-CHAT_MODEL = "claude-haiku-4-5-20251001"
-REPORT_MODEL = "claude-sonnet-5"
+CHAT_MODEL = "claude-haiku-4-5-20251001"  # default when no model_id is passed
+REPORT_MODEL = "claude-sonnet-5"          # DOCX report generation — not user-selectable
 
 # ---------------------------------------------------------------------------
 # System prompt — neutral, no recommendations
@@ -337,6 +337,7 @@ async def stream_comparison_response(
     comparison_id: str,
     user_message: str,
     user_email: str = None,
+    model_id: str = CHAT_MODEL,
 ) -> AsyncGenerator[str, None]:
     """Generator that yields SSE events for a comparison chat response."""
     try:
@@ -372,31 +373,55 @@ async def stream_comparison_response(
             user_message=user_message,
         )
 
-        # 5. Stream from Anthropic (Haiku, hardcoded)
-        client = anthropic.Anthropic()
+        # 5. Stream from the selected provider
         full_response = ""
+        input_tokens = 0
+        output_tokens = 0
 
-        with client.messages.stream(
-            model=CHAT_MODEL,
-            max_tokens=2048,
-            system=COMPARISON_SYSTEM_PROMPT,
-            messages=messages,
-        ) as stream:
-            for text in stream.text_stream:
-                full_response += text
-                yield f"event: token\ndata: {json.dumps({'text': text})}\n\n"
-            final = stream.get_final_message()
-            usage = final.usage
-            await log_token_usage(
-                context_type="comparison_chat",
-                context_id=comparison_id,
-                user_email=user_email,
-                model=CHAT_MODEL,
-                input_tokens=usage.input_tokens,
-                output_tokens=usage.output_tokens,
+        if model_id.startswith("gpt"):
+            from openai import AsyncOpenAI
+            openai_client = AsyncOpenAI()
+            oai_messages = [{"role": "system", "content": COMPARISON_SYSTEM_PROMPT}] + messages
+            stream = await openai_client.chat.completions.create(
+                model=model_id,
+                max_tokens=2048,
+                messages=oai_messages,
+                stream=True,
+                stream_options={"include_usage": True},
             )
-            credits = calculate_credits(CHAT_MODEL, usage.input_tokens, usage.output_tokens)
-            await deduct_credits(user_email, credits)
+            async for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    text = chunk.choices[0].delta.content
+                    full_response += text
+                    yield f"event: token\ndata: {json.dumps({'text': text})}\n\n"
+                if chunk.usage:
+                    input_tokens = chunk.usage.prompt_tokens
+                    output_tokens = chunk.usage.completion_tokens
+        else:
+            client = anthropic.Anthropic()
+            with client.messages.stream(
+                model=model_id,
+                max_tokens=2048,
+                system=COMPARISON_SYSTEM_PROMPT,
+                messages=messages,
+            ) as stream:
+                for text in stream.text_stream:
+                    full_response += text
+                    yield f"event: token\ndata: {json.dumps({'text': text})}\n\n"
+                final = stream.get_final_message()
+                input_tokens = final.usage.input_tokens
+                output_tokens = final.usage.output_tokens
+
+        await log_token_usage(
+            context_type="comparison_chat",
+            context_id=comparison_id,
+            user_email=user_email,
+            model=model_id,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
+        credits = calculate_credits(model_id, input_tokens, output_tokens)
+        await deduct_credits(user_email, credits)
 
         # 6. Save assistant message
         await save_comparison_message(comparison_id, "assistant", full_response)
