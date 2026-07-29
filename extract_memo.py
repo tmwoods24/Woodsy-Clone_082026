@@ -533,8 +533,32 @@ Return ONLY valid JSON matching the schema."""
 # SECTION EXTRACTORS
 # =============================================================================
 
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _strip_lone_surrogates(text: str) -> str:
+    """
+    Remove unpaired UTF-16 surrogate codepoints. These show up when a model's
+    response is cut off mid-character (e.g. a stylized Unicode bold/italic
+    character split across the max_tokens boundary) and otherwise crash any
+    later utf-8 encode (e.g. writing the memo JSON to disk).
+    """
+    return _LONE_SURROGATE_RE.sub("", text)
+
+
+def _check_truncated(is_anthropic: bool, response) -> None:
+    """Raise if the response was cut off at the token limit instead of finishing naturally."""
+    if is_anthropic:
+        if response.stop_reason == "max_tokens":
+            raise RuntimeError("LLM response truncated (stop_reason=max_tokens)")
+    else:
+        if response.choices[0].finish_reason == "length":
+            raise RuntimeError("LLM response truncated (finish_reason=length)")
+
+
 def _extract_json_from_text(text: str) -> dict:
     """Extract JSON from LLM response, handling markdown code fences."""
+    text = _strip_lone_surrogates(text)
     try:
         return json.loads(text)
     except json.JSONDecodeError:
@@ -594,17 +618,19 @@ def extract_section(
             if is_anthropic:
                 response = client.messages.create(
                     model=model,
-                    max_tokens=8192,
+                    max_tokens=16000,
                     temperature=0.1,
                     system=system_prompt,
                     messages=[{"role": "user", "content": prompt}],
                 )
+                _check_truncated(is_anthropic, response)
                 if token_counter:
                     token_counter.add(response.usage.input_tokens, response.usage.output_tokens)
                 return _extract_json_from_text(response.content[0].text)
             else:
                 response = client.chat.completions.create(
                     model=model,
+                    max_tokens=16000,
                     messages=[
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": prompt}
@@ -612,13 +638,14 @@ def extract_section(
                     response_format={"type": "json_object"},
                     temperature=0.1
                 )
+                _check_truncated(is_anthropic, response)
                 if token_counter:
                     token_counter.add(response.usage.prompt_tokens, response.usage.completion_tokens)
-                return json.loads(response.choices[0].message.content)
+                return _extract_json_from_text(response.choices[0].message.content)
         except Exception as e:
-            if "rate_limit" in str(e).lower() or "429" in str(e) or "overloaded" in str(e).lower():
+            if "rate_limit" in str(e).lower() or "429" in str(e) or "overloaded" in str(e).lower() or "truncated" in str(e).lower():
                 wait_time = 15 * (attempt + 1)  # 15s, 30s, 45s
-                print(f"    Rate limit hit, waiting {wait_time}s...")
+                print(f"    Retrying after error: {e} (waiting {wait_time}s)")
                 time.sleep(wait_time)
             else:
                 raise e
@@ -716,17 +743,19 @@ Return ONLY valid JSON matching the SynthesisOutput schema."""
             if is_anthropic:
                 response = client.messages.create(
                     model=model,
-                    max_tokens=8192,
+                    max_tokens=16000,
                     temperature=0.1,
                     system=SYNTHESIS_AGENT_PROMPT,
                     messages=[{"role": "user", "content": prompt}],
                 )
+                _check_truncated(is_anthropic, response)
                 if token_counter:
                     token_counter.add(response.usage.input_tokens, response.usage.output_tokens)
                 raw = _extract_json_from_text(response.content[0].text)
             else:
                 response = client.chat.completions.create(
                     model=model,
+                    max_tokens=16000,
                     messages=[
                         {"role": "system", "content": SYNTHESIS_AGENT_PROMPT},
                         {"role": "user", "content": prompt}
@@ -734,17 +763,18 @@ Return ONLY valid JSON matching the SynthesisOutput schema."""
                     response_format={"type": "json_object"},
                     temperature=0.1
                 )
+                _check_truncated(is_anthropic, response)
                 if token_counter:
                     token_counter.add(response.usage.prompt_tokens, response.usage.completion_tokens)
-                raw = json.loads(response.choices[0].message.content)
+                raw = _extract_json_from_text(response.choices[0].message.content)
 
             return SynthesisOutput(**raw)
 
         except Exception as e:
-            if "rate_limit" in str(e).lower() or "429" in str(e) or "overloaded" in str(e).lower():
+            if "rate_limit" in str(e).lower() or "429" in str(e) or "overloaded" in str(e).lower() or "truncated" in str(e).lower():
                 wait_time = 15 * (attempt + 1)
                 if verbose:
-                    print(f"    Synthesis rate limit hit, waiting {wait_time}s...")
+                    print(f"    Synthesis retryable error: {e} (waiting {wait_time}s)")
                 time.sleep(wait_time)
             else:
                 raise e
@@ -936,17 +966,19 @@ Return ONLY valid JSON matching the ShortFormMemo schema."""
             if is_anthropic:
                 response = client.messages.create(
                     model=model,
-                    max_tokens=8192,
+                    max_tokens=16000,
                     temperature=0.1,
                     system=SHORT_FORM_PROMPT,
                     messages=[{"role": "user", "content": prompt}],
                 )
+                _check_truncated(is_anthropic, response)
                 if token_counter:
                     token_counter.add(response.usage.input_tokens, response.usage.output_tokens)
                 raw = _extract_json_from_text(response.content[0].text)
             else:
                 response = client.chat.completions.create(
                     model=model,
+                    max_tokens=16000,
                     messages=[
                         {"role": "system", "content": SHORT_FORM_PROMPT},
                         {"role": "user", "content": prompt}
@@ -954,9 +986,10 @@ Return ONLY valid JSON matching the ShortFormMemo schema."""
                     response_format={"type": "json_object"},
                     temperature=0.1
                 )
+                _check_truncated(is_anthropic, response)
                 if token_counter:
                     token_counter.add(response.usage.prompt_tokens, response.usage.completion_tokens)
-                raw = json.loads(response.choices[0].message.content)
+                raw = _extract_json_from_text(response.choices[0].message.content)
 
             result = ShortFormMemo(**raw)
             if verbose:
@@ -964,7 +997,7 @@ Return ONLY valid JSON matching the ShortFormMemo schema."""
             return result
 
         except Exception as e:
-            if "rate_limit" in str(e).lower() or "429" in str(e) or "overloaded" in str(e).lower():
+            if "rate_limit" in str(e).lower() or "429" in str(e) or "overloaded" in str(e).lower() or "truncated" in str(e).lower():
                 wait_time = 15 * (attempt + 1)
                 if verbose:
                     print(f"    Short form rate limit hit, waiting {wait_time}s...")
