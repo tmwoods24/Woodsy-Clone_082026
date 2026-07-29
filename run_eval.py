@@ -29,7 +29,7 @@ def main():
     parser.add_argument(
         "--judge-model",
         default=None,
-        help="Judge model name (default: claude-sonnet-4-20250514 for anthropic, gpt-4o for openai)",
+        help="Judge model name (default: claude-sonnet-5 for anthropic, gpt-5.6-sol for openai)",
     )
     parser.add_argument(
         "--output-dir",
@@ -54,7 +54,7 @@ def main():
     if args.judge_model:
         config.judge_model = args.judge_model
     elif args.judge_provider == "openai":
-        config.judge_model = "gpt-4o"
+        config.judge_model = "gpt-5.6-sol"
 
     # Run evaluation
     result = evaluate_memo(

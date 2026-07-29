@@ -9,7 +9,7 @@ from typing import Optional
 class EvalConfig:
     # Judge model configuration
     judge_provider: str = "anthropic"  # "anthropic" or "openai"
-    judge_model: str = "claude-sonnet-4-20250514"
+    judge_model: str = "claude-sonnet-5"
     judge_temperature: float = 0.1
     judge_max_tokens: int = 16000
 

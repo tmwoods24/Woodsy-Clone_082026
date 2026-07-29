@@ -564,7 +564,7 @@ def extract_section(
     schema_class: type[BaseModel],
     chunks: List[DocumentChunk],
     company_name: str,
-    model: str = "gpt-4o",
+    model: str = "gpt-5.6-sol",
     system_prompt: str = None,
     max_retries: int = 3,
     token_counter: Optional["TokenUsage"] = None,
@@ -633,7 +633,7 @@ def extract_section(
 def synthesize_memo(
     client,
     memo: InvestmentMemo,
-    model: str = "gpt-4o",
+    model: str = "gpt-5.6-sol",
     verbose: bool = True,
     max_retries: int = 3,
     enrichment_results: Optional[EnrichmentResults] = None,
@@ -869,7 +869,7 @@ def deduplicate_discrepancies(memo, verbose: bool = True):
 def generate_short_form_memo(
     client,
     memo: InvestmentMemo,
-    model: str = "gpt-4o",
+    model: str = "gpt-5.6-sol",
     verbose: bool = True,
     max_retries: int = 3,
     token_counter: Optional[TokenUsage] = None,
@@ -978,7 +978,7 @@ Return ONLY valid JSON matching the ShortFormMemo schema."""
 def extract_full_memo(
     dataroom_path: str,
     company_name: str,
-    model: str = "gpt-4o",
+    model: str = "gpt-5.6-sol",
     verbose: bool = True,
     use_rag: bool = True,
     top_k: int = 20,

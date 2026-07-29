@@ -75,7 +75,7 @@ Return ONLY valid JSON, no additional text."""
 
 def extract_company_overview(
     chunks: list[DocumentChunk],
-    model: str = "gpt-4o-mini",
+    model: str = "gpt-5.6-luna",
     verbose: bool = True
 ) -> CompanyOverview:
     """

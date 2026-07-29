@@ -45,7 +45,7 @@ If nothing relevant is found in the retrieved documents, say so explicitly. \
 Do NOT infer, speculate, or reference information not present in the retrieved passages. \
 Do NOT provide investment opinions or recommendations."""
 
-DEFAULT_MODEL_ID = "claude-sonnet-4-5"
+DEFAULT_MODEL_ID = "claude-sonnet-5"
 
 # Queries containing these phrases trigger exhaustive retrieval (top_k=50 instead of 20)
 _EXHAUSTIVE_RE = re.compile(

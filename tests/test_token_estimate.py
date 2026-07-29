@@ -141,14 +141,14 @@ def test_disabled_sections_excluded_from_cost():
 
 def test_model_key_matches_passed_model():
     t = single_section_template()
-    result = t.estimate_token_cost(model="claude-opus-4-6")
-    assert result["model"] == "claude-opus-4-6"
+    result = t.estimate_token_cost(model="claude-opus-5")
+    assert result["model"] == "claude-opus-5"
 
 
 def test_model_key_defaults_to_sonnet():
     t = single_section_template()
     result = t.estimate_token_cost()
-    assert result["model"] == "claude-sonnet-4-5-20250929"
+    assert result["model"] == "claude-sonnet-5"
 
 
 # =============================================================================

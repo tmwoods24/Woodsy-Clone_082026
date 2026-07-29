@@ -9,7 +9,7 @@ from pathlib import Path
 memo = extract_full_memo(
     "data/test_company",
     "Rhoic",
-    model="claude-sonnet-4-5-20250929",
+    model="claude-sonnet-5",
     verbose=True,
 )
 

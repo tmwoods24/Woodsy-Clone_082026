@@ -219,15 +219,16 @@ async def create_extraction_job(request: Request):
 
     form = await request.form()
     company_name = form.get("company_name", "").strip()
-    raw_model = form.get("model", "claude-sonnet-4-5-20250929")
+    raw_model = form.get("model", "claude-sonnet-5")
 
     # Map friendly model names to actual API model IDs
     MODEL_ALIASES = {
-        "claude-4.5-sonnet": "claude-sonnet-4-5-20250929",
-        "claude-sonnet": "claude-sonnet-4-5-20250929",
+        "claude-sonnet": "claude-sonnet-5",
+        "claude-opus": "claude-opus-5",
         "claude-4.5-haiku": "claude-haiku-4-5-20251001",
-        "gpt-4o": "gpt-4o",
-        "gpt-4o-mini": "gpt-4o-mini",
+        "gpt-5.6": "gpt-5.6-sol",
+        "gpt-5.6-sol": "gpt-5.6-sol",
+        "gpt-5.6-luna": "gpt-5.6-luna",
     }
     model = MODEL_ALIASES.get(raw_model, raw_model)
 
@@ -415,7 +416,7 @@ async def chat(job_id: str, request: Request):
 
     from web.chat import stream_chat_response
 
-    model_id = body.get("model", "claude-sonnet-4-5")
+    model_id = body.get("model", "claude-sonnet-5")
 
     # Entitlement check — applies to all users (demo and paid)
     if user_email:
@@ -836,10 +837,13 @@ async def download_comparison_report(comparison_id: str, request: Request):
 # --- Admin ---
 
 COST_PER_MTok = {
-    "claude-haiku-4-5-20251001":  {"input": 0.80,  "output": 4.00},
-    "claude-sonnet-4-5-20250929": {"input": 3.00,  "output": 15.00},
-    "claude-sonnet-4-6":          {"input": 3.00,  "output": 15.00},
-    "claude-opus-4-6":            {"input": 15.00, "output": 75.00},
+    "claude-haiku-4-5-20251001":  {"input": 1.00,  "output": 5.00},
+    "claude-haiku-4-5":           {"input": 1.00,  "output": 5.00},
+    "claude-sonnet-5":            {"input": 3.00,  "output": 15.00},
+    "claude-opus-5":              {"input": 5.00,  "output": 25.00},
+    "gpt-5.6-sol":                {"input": 5.00,  "output": 30.00},
+    "gpt-5.6":                    {"input": 5.00,  "output": 30.00},
+    "gpt-5.6-luna":               {"input": 1.00,  "output": 6.00},
 }
 
 

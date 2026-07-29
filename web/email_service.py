@@ -48,7 +48,7 @@ MEMO DATA:
 {memo_json}"""
 
 
-def generate_email_summary(memo_json: str, model: str = "claude-sonnet-4-6") -> str:
+def generate_email_summary(memo_json: str, model: str = "claude-sonnet-5") -> str:
     """
     Generate an HTML email summary of an investment memo using an LLM.
 

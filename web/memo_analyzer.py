@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Optional
 
 MATCH_CONFIDENCE_THRESHOLD = 0.65
-ANALYSIS_MODEL = "claude-sonnet-4-5-20250929"
+ANALYSIS_MODEL = "claude-sonnet-5"
 HAIKU_MODEL = "claude-haiku-4-5-20251001"
 MIN_EXTRACTABLE_SECTIONS = 2
 

@@ -14,13 +14,13 @@ serializer = URLSafeTimedSerializer(APP_SECRET_KEY)
 # ---------------------------------------------------------------------------
 
 _MODEL_PRICING: dict[str, dict[str, float]] = {
-    "claude-haiku-4-5-20251001":  {"input": 0.80,  "output": 4.00},
-    "claude-haiku-4-5":           {"input": 0.80,  "output": 4.00},
-    "claude-sonnet-4-5-20250929": {"input": 3.00,  "output": 15.00},
-    "claude-sonnet-4-5":          {"input": 3.00,  "output": 15.00},
-    "claude-opus-4-6":            {"input": 15.00, "output": 75.00},
-    "gpt-4o":                     {"input": 2.50,  "output": 10.00},
-    "gpt-4o-mini":                {"input": 0.15,  "output": 0.60},
+    "claude-haiku-4-5-20251001":  {"input": 1.00,  "output": 5.00},
+    "claude-haiku-4-5":           {"input": 1.00,  "output": 5.00},
+    "claude-sonnet-5":            {"input": 3.00,  "output": 15.00},
+    "claude-opus-5":              {"input": 5.00,  "output": 25.00},
+    "gpt-5.6-sol":                {"input": 5.00,  "output": 30.00},
+    "gpt-5.6":                    {"input": 5.00,  "output": 30.00},
+    "gpt-5.6-luna":               {"input": 1.00,  "output": 6.00},
 }
 _DEFAULT_PRICING = {"input": 3.00, "output": 15.00}  # fallback: Sonnet pricing
 _CREDITS_PER_USD = 50  # 1 credit = $0.02
@@ -82,17 +82,17 @@ _PLAN_ALLOWED_MODELS: dict[str, list[str]] = {
     "plan_pony": [
         "claude-haiku-4-5-20251001",
         "claude-haiku-4-5",
-        "gpt-4o-mini",
+        "gpt-5.6-luna",
     ],
     "plan_centaur": [
         "claude-haiku-4-5-20251001",
         "claude-haiku-4-5",
-        "claude-sonnet-4-5-20250929",
-        "claude-sonnet-4-5",
-        "gpt-4o",
-        "gpt-4o-mini",
+        "claude-sonnet-5",
+        "gpt-5.6-sol",
+        "gpt-5.6",
+        "gpt-5.6-luna",
     ],
-    # plan_unicorn: no restriction (None = all allowed)
+    # plan_unicorn: no restriction (None = all allowed, incl. claude-opus-5)
 }
 
 

@@ -186,7 +186,7 @@ async def api_dataroom_chat(request: Request, dataroom_id: str):
     user_message = (body.get("message") or "").strip()
     if not user_message:
         raise HTTPException(status_code=400, detail="message is required")
-    model_id = body.get("model", "claude-sonnet-4-5")
+    model_id = body.get("model", "claude-sonnet-5")
     if user_email:
         _ok, _reason, _extra = await check_entitlement(user_email, f"model:{model_id}")
         if not _ok:

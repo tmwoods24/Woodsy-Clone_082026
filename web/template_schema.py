@@ -19,7 +19,13 @@ from web.section_registry import get_section, get_sections_for_context
 
 # Pricing in USD per million tokens — update when model pricing changes
 _PRICING: dict[str, dict[str, float]] = {
-    "claude-sonnet-4-5-20250929": {"input": 3.00, "output": 15.00},
+    "claude-haiku-4-5-20251001": {"input": 1.00, "output": 5.00},
+    "claude-haiku-4-5":          {"input": 1.00, "output": 5.00},
+    "claude-sonnet-5":           {"input": 3.00, "output": 15.00},
+    "claude-opus-5":             {"input": 5.00, "output": 25.00},
+    "gpt-5.6-sol":               {"input": 5.00, "output": 30.00},
+    "gpt-5.6":                   {"input": 5.00, "output": 30.00},
+    "gpt-5.6-luna":              {"input": 1.00, "output": 6.00},
 }
 _DEFAULT_PRICING = {"input": 3.00, "output": 15.00}
 
@@ -311,7 +317,7 @@ class TemplateConfig(BaseModel):
     framework: Optional[FrameworkConfig] = None
     output_style: OutputStyleConfig = Field(default_factory=OutputStyleConfig)
     generation_defaults: dict = Field(default_factory=lambda: {
-        "model": "claude-sonnet-4-5-20250929",
+        "model": "claude-sonnet-5",
         "use_synthesis_pass": True,
         "use_enrichment": True,
         "parallel_section_extraction": True,
@@ -430,7 +436,7 @@ class TemplateConfig(BaseModel):
                 return s
         return None
 
-    def estimate_token_cost(self, model: str = "claude-sonnet-4-5-20250929") -> dict:
+    def estimate_token_cost(self, model: str = "claude-sonnet-5") -> dict:
         """
         Returns a token cost estimate for all runnable sections.
         Base: 2000 input / 800 output per section.

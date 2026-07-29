@@ -181,7 +181,7 @@ def evaluate_memo(
         memo_path=memo_path,
         dataroom_path=dataroom_path,
         judge_model=f"{config.judge_provider}/{config.judge_model}",
-        generator_model="openai/gpt-4o",
+        generator_model="openai/gpt-5.6-sol",
         information_inventory=inventory,
         section_evaluations=section_evals,
         cross_section=cross_section,

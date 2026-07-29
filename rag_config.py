@@ -45,7 +45,7 @@ class RAGConfig:
     })
 
     # LLM Settings (for synthesis)
-    llm_model: str = "gpt-4o"
+    llm_model: str = "gpt-5.6-sol"
     llm_temperature: float = 0.1
 
     # API Keys

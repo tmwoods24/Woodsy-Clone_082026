@@ -11,7 +11,7 @@ CREATE_JOBS_TABLE = """
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     company_name TEXT NOT NULL,
-    model TEXT NOT NULL DEFAULT 'claude-sonnet-4-5-20250929',
+    model TEXT NOT NULL DEFAULT 'claude-sonnet-5',
     status TEXT NOT NULL DEFAULT 'pending',
     current_step TEXT,
     progress_pct INTEGER DEFAULT 0,
