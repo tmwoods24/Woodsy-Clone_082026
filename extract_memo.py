@@ -564,6 +564,21 @@ def _check_truncated(is_anthropic: bool, response) -> None:
             raise RuntimeError("LLM response truncated (finish_reason=length)")
 
 
+def _get_anthropic_text(response) -> str:
+    """
+    Return the first text block's content from an Anthropic response.
+
+    When adaptive thinking fires (Sonnet 5 / Opus 5 at effort levels above
+    "low"), response.content is prefixed with a ThinkingBlock before the
+    actual TextBlock answer — content[0] is only reliably text when thinking
+    didn't trigger for that particular call, which varies request to request.
+    """
+    for block in response.content:
+        if block.type == "text":
+            return block.text
+    raise ValueError("No text block found in Anthropic response")
+
+
 def _extract_json_from_text(text: str) -> dict:
     """Extract JSON from LLM response, handling markdown code fences."""
     text = _strip_lone_surrogates(text)
@@ -639,7 +654,7 @@ def extract_section(
                 _check_truncated(is_anthropic, response)
                 if token_counter:
                     token_counter.add(response.usage.input_tokens, response.usage.output_tokens)
-                return _extract_json_from_text(response.content[0].text)
+                return _extract_json_from_text(_get_anthropic_text(response))
             else:
                 response = client.chat.completions.create(
                     model=model,
@@ -1004,7 +1019,7 @@ Return ONLY valid JSON matching the ShortFormMemo schema."""
                 _check_truncated(is_anthropic, response)
                 if token_counter:
                     token_counter.add(response.usage.input_tokens, response.usage.output_tokens)
-                raw = _extract_json_from_text(response.content[0].text)
+                raw = _extract_json_from_text(_get_anthropic_text(response))
             else:
                 response = client.chat.completions.create(
                     model=model,
