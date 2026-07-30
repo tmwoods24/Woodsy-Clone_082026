@@ -535,6 +535,14 @@ Return ONLY valid JSON matching the schema."""
 
 _LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
+# Models with adaptive thinking on by default (effort="high"), where thinking
+# tokens share the same max_tokens budget as the visible response. Section
+# extraction is grounded, schema-bound work — not the deep reasoning "high"
+# effort is meant for — so these get stepped down to "medium" to keep that
+# budget for actual output. Models not in this set (e.g. Haiku 4.5) don't
+# support the effort parameter at all and are left untouched.
+_EFFORT_CAPABLE_MODELS = {"claude-sonnet-5", "claude-opus-5"}
+
 
 def _strip_lone_surrogates(text: str) -> str:
     """
@@ -616,12 +624,16 @@ def extract_section(
     for attempt in range(max_retries):
         try:
             if is_anthropic:
+                extra_kwargs = {}
+                if model in _EFFORT_CAPABLE_MODELS:
+                    extra_kwargs["output_config"] = {"effort": "medium"}
                 response = client.messages.create(
                     model=model,
                     max_tokens=16000,
                     temperature=0.1,
                     system=system_prompt,
                     messages=[{"role": "user", "content": prompt}],
+                    **extra_kwargs,
                 )
                 _check_truncated(is_anthropic, response)
                 if token_counter:
@@ -741,9 +753,14 @@ Return ONLY valid JSON matching the SynthesisOutput schema."""
     for attempt in range(max_retries):
         try:
             if is_anthropic:
+                # Kept at default (high) effort deliberately — synthesis does real
+                # cross-section judgment (reconciling conflicting source claims,
+                # forming the investment signal), unlike the grounded, schema-bound
+                # section extractions above. Give it a larger budget instead of
+                # capping its reasoning.
                 response = client.messages.create(
                     model=model,
-                    max_tokens=16000,
+                    max_tokens=32000,
                     temperature=0.1,
                     system=SYNTHESIS_AGENT_PROMPT,
                     messages=[{"role": "user", "content": prompt}],
@@ -755,7 +772,7 @@ Return ONLY valid JSON matching the SynthesisOutput schema."""
             else:
                 response = client.chat.completions.create(
                     model=model,
-                    max_tokens=16000,
+                    max_tokens=32000,
                     messages=[
                         {"role": "system", "content": SYNTHESIS_AGENT_PROMPT},
                         {"role": "user", "content": prompt}
