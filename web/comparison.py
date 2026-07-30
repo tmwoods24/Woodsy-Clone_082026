@@ -758,13 +758,14 @@ def generate_comparison_report(comparison_id: str, job_ids: list[str], name: str
         response = client.messages.create(
             model=REPORT_MODEL,
             max_tokens=2048,
-            temperature=0.2,
+            # No temperature: REPORT_MODEL (Sonnet 5) rejects it as deprecated.
             system="You are a neutral analyst. Present only objective facts. Never rank or recommend.",
             messages=[
                 {"role": "user", "content": f"{prompt}\n\n{full_context}"},
             ],
         )
-        observations_text = response.content[0].text
+        # Skip any ThinkingBlock ahead of the actual text answer (adaptive thinking).
+        observations_text = next(b.text for b in response.content if b.type == "text")
         log_token_usage_sync(
             context_type="comparison_report",
             context_id=comparison_id,

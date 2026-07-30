@@ -22,6 +22,9 @@ from eval.prompts import (
 )
 from schemas import DocumentChunk
 
+# Models that reject `temperature` (deprecated in favor of adaptive thinking / effort).
+_TEMPERATURE_REJECTING_MODELS = {"claude-sonnet-5", "claude-opus-5"}
+
 
 class JudgeLLM:
     """Wrapper for the judge model, supporting both Anthropic and OpenAI."""
@@ -45,14 +48,18 @@ class JudgeLLM:
         for attempt in range(3):
             try:
                 if self.config.judge_provider == "anthropic":
+                    extra_kwargs = {}
+                    if self.config.judge_model not in _TEMPERATURE_REJECTING_MODELS:
+                        extra_kwargs["temperature"] = self.config.judge_temperature
                     response = self.client.messages.create(
                         model=self.config.judge_model,
                         max_tokens=self.config.judge_max_tokens,
-                        temperature=self.config.judge_temperature,
                         system=system,
                         messages=[{"role": "user", "content": user}],
+                        **extra_kwargs,
                     )
-                    text = response.content[0].text
+                    # Skip any ThinkingBlock ahead of the actual text answer (adaptive thinking).
+                    text = next(b.text for b in response.content if b.type == "text")
                     self.total_tokens += (
                         response.usage.input_tokens + response.usage.output_tokens
                     )

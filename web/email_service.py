@@ -69,7 +69,8 @@ def generate_email_summary(memo_json: str, model: str = "claude-sonnet-5") -> st
         ],
     )
 
-    summary_text = response.content[0].text
+    # Skip any ThinkingBlock ahead of the actual text answer (adaptive thinking).
+    summary_text = next(b.text for b in response.content if b.type == "text")
 
     # Wrap in a minimal HTML template if the LLM didn't produce full HTML
     if "<html" not in summary_text.lower():

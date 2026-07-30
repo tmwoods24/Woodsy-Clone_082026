@@ -143,7 +143,8 @@ def extract_memo_structure(full_text: str, stage: str = "", focus_category: str 
             messages=[{"role": "user", "content": prompt}],
             system=system_prompt,
         )
-        return response.content[0].text.strip()
+        # Skip any ThinkingBlock ahead of the actual text answer (adaptive thinking).
+        return next(b.text for b in response.content if b.type == "text").strip()
 
     raw = _strip_json_fences(_call())
     try:
@@ -358,7 +359,8 @@ def generate_novel_section_prompt(section_name: str, content_sample: str) -> str
         max_tokens=2048,
         messages=[{"role": "user", "content": prompt}],
     )
-    return response.content[0].text
+    # Skip any ThinkingBlock ahead of the actual text answer (adaptive thinking).
+    return next(b.text for b in response.content if b.type == "text")
 
 
 # =============================================================================
