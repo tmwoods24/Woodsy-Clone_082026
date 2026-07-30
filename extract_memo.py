@@ -627,10 +627,11 @@ def extract_section(
                 extra_kwargs = {}
                 if model in _EFFORT_CAPABLE_MODELS:
                     extra_kwargs["output_config"] = {"effort": "medium"}
+                else:
+                    extra_kwargs["temperature"] = 0.1  # deprecated/rejected on adaptive-thinking models
                 response = client.messages.create(
                     model=model,
                     max_tokens=16000,
-                    temperature=0.1,
                     system=system_prompt,
                     messages=[{"role": "user", "content": prompt}],
                     **extra_kwargs,
@@ -758,17 +759,26 @@ Return ONLY valid JSON matching the SynthesisOutput schema."""
                 # forming the investment signal), unlike the grounded, schema-bound
                 # section extractions above. Give it a larger budget instead of
                 # capping its reasoning.
-                response = client.messages.create(
+                extra_kwargs = {}
+                if model not in _EFFORT_CAPABLE_MODELS:
+                    extra_kwargs["temperature"] = 0.1  # deprecated/rejected on adaptive-thinking models
+                # Anthropic requires streaming (not a blocking call) once a request
+                # could plausibly run past 10 minutes, which this max_tokens risks.
+                full_text = ""
+                with client.messages.stream(
                     model=model,
                     max_tokens=32000,
-                    temperature=0.1,
                     system=SYNTHESIS_AGENT_PROMPT,
                     messages=[{"role": "user", "content": prompt}],
-                )
+                    **extra_kwargs,
+                ) as stream:
+                    for chunk in stream.text_stream:
+                        full_text += chunk
+                    response = stream.get_final_message()
                 _check_truncated(is_anthropic, response)
                 if token_counter:
                     token_counter.add(response.usage.input_tokens, response.usage.output_tokens)
-                raw = _extract_json_from_text(response.content[0].text)
+                raw = _extract_json_from_text(full_text)
             else:
                 response = client.chat.completions.create(
                     model=model,
@@ -981,12 +991,15 @@ Return ONLY valid JSON matching the ShortFormMemo schema."""
     for attempt in range(max_retries):
         try:
             if is_anthropic:
+                extra_kwargs = {}
+                if model not in _EFFORT_CAPABLE_MODELS:
+                    extra_kwargs["temperature"] = 0.1  # deprecated/rejected on adaptive-thinking models
                 response = client.messages.create(
                     model=model,
                     max_tokens=16000,
-                    temperature=0.1,
                     system=SHORT_FORM_PROMPT,
                     messages=[{"role": "user", "content": prompt}],
+                    **extra_kwargs,
                 )
                 _check_truncated(is_anthropic, response)
                 if token_counter:
