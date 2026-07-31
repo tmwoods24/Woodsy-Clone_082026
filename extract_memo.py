@@ -1466,8 +1466,10 @@ def _strip_citations(text: str) -> str:
     Strips patterns like (diligence research, Rhoic_Market analysis.docx, pg. 2)
     including semicolon-separated multi-citations. Cleans up any double spaces left behind.
     """
-    # Match citation blocks: (category, doc.ext, pg. N) or multi-citations with semicolons
-    citation_block = re.compile(r'\s*\([^)]*\.\w+[^)]*\)')
+    # Match citation blocks: (category, doc.ext, pg. N) or multi-citations with semicolons.
+    # Tolerates one level of nested parens (e.g. a duplicate-upload filename like
+    # "Alchem8 (1).pdf"), which a plain [^)]* would terminate on prematurely.
+    citation_block = re.compile(r'\s*\((?:[^()]|\([^()]*\))*\.\w+(?:[^()]|\([^()]*\))*\)')
     cleaned = citation_block.sub('', text)
     # Clean up double spaces and trailing/leading whitespace
     cleaned = re.sub(r'  +', ' ', cleaned).strip()
@@ -2059,9 +2061,12 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         """
         import re as _re
 
-        # Match full citation blocks including semicolon-separated multi-citations
+        # Match full citation blocks including semicolon-separated multi-citations.
+        # Tolerates one level of nested parens (e.g. a duplicate-upload filename like
+        # "Alchem8 (1).pdf"), which a plain [^)]* would terminate on prematurely,
+        # leaving that citation unconverted as raw inline text.
         citation_block_pattern = _re.compile(
-            r'\(([^)]*\.\w+[^)]*)\)'
+            r'\(((?:[^()]|\([^()]*\))*\.\w+(?:[^()]|\([^()]*\))*)\)'
         )
         # Individual citation within a block (split by semicolons)
         single_citation_pattern = _re.compile(
