@@ -579,6 +579,70 @@ def _get_anthropic_text(response) -> str:
     raise ValueError("No text block found in Anthropic response")
 
 
+def _derive_sector_stage_from_template(template_config) -> tuple[Optional[str], Optional[str]]:
+    """
+    Compose (sector, stage) from a template's Guided Setup selections.
+
+    Returns None for either piece that wasn't actually set, rather than a
+    composed string with a dangling separator -- callers fall back (e.g. to
+    inference) for whatever comes back None.
+    """
+    if template_config is None or template_config.guided_route_tags is None:
+        return None, None
+    tags = template_config.guided_route_tags
+    stage = tags.stage[0] if tags.stage else None
+
+    sector_parts = []
+    if tags.focus_category:
+        from web.diligence_lens_catalog import DILIGENCE_LENS_CATALOG
+        focus_entry = DILIGENCE_LENS_CATALOG.get(tags.focus_category)
+        sector_parts.append(focus_entry["focus_label"] if focus_entry else tags.focus_category)
+
+    if tags.sub_vertical:
+        sub_vertical_label = tags.sub_vertical
+        if tags.focus_category:
+            from web.diligence_lens_defaults import get_subverticals
+            for v in get_subverticals(tags.focus_category):
+                if v["vertical_id"] == tags.sub_vertical:
+                    sub_vertical_label = v["vertical_label"]
+                    break
+        sector_parts.append(sub_vertical_label)
+
+    sector = " / ".join(sector_parts) if sector_parts else None
+    return sector, stage
+
+
+def _infer_sector_stage(chunks: List["DocumentChunk"], company_name: str) -> dict:
+    """
+    Cheap Haiku fallback to infer sector/stage from the dataroom when Guided
+    Setup didn't supply them (no template, or template fields left blank).
+    Best-effort only -- returns {} on any failure rather than blocking the memo.
+    """
+    try:
+        import anthropic
+        sample = "\n\n".join(c.content[:1000] for c in chunks[:8])
+        response = anthropic.Anthropic().messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=200,
+            temperature=0.1,
+            messages=[{
+                "role": "user",
+                "content": (
+                    f"Based on this excerpt from {company_name}'s data room, infer:\n"
+                    '- "sector": a short industry/sector label (e.g. "Fintech", '
+                    '"Climate & Energy / Water Technology")\n'
+                    '- "stage": the funding stage (e.g. "Pre-Seed", "Seed", "Series A")\n\n'
+                    "Return ONLY a JSON object with these two keys, using null for either "
+                    f"one that truly can't be inferred.\n\nEXCERPT:\n{sample}"
+                ),
+            }],
+        )
+        return _extract_json_from_text(_get_anthropic_text(response))
+    except Exception as e:
+        print(f"  [WARN] Sector/stage inference failed: {e}")
+        return {}
+
+
 def _extract_json_from_text(text: str) -> dict:
     """Extract JSON from LLM response, handling markdown code fences."""
     text = _strip_lone_surrogates(text)
@@ -1347,11 +1411,19 @@ def extract_full_memo(
             except Exception:
                 return schema_class.model_construct(**_build_defaults(schema_class))
 
+    # Resolve sector/stage: Guided Setup selections first, then a cheap
+    # Haiku inference over the dataroom for whatever's still missing.
+    sector, stage = _derive_sector_stage_from_template(template_config)
+    if sector is None or stage is None:
+        inferred = _infer_sector_stage(chunks, company_name)
+        sector = sector or inferred.get("sector") or "Not specified"
+        stage = stage or inferred.get("stage") or "Not specified"
+
     # Build the full memo
     memo = InvestmentMemo(
         company_name=company_name,
-        sector="Water Technology / Advanced Materials",
-        stage="Pre-Seed",
+        sector=sector,
+        stage=stage,
         date_prepared=date.today(),
         prepared_by="AI Diligence Agent",
 

@@ -74,8 +74,27 @@ class ProgressWriter(io.TextIOBase):
             self.original.flush()
 
 
+def _load_template_config(template_id: str):
+    """Load and reconstruct a TemplateConfig for a job, or None if unset/missing."""
+    if not template_id:
+        return None
+    import asyncio
+    import json
+    from web.database import get_template
+    from web.template_schema import TemplateConfig
+    try:
+        row = asyncio.run(get_template(template_id))
+        if not row:
+            return None
+        return TemplateConfig(**json.loads(row["config"]))
+    except Exception as e:
+        print(f"  [WARN] Failed to load template {template_id}: {e}")
+        return None
+
+
 def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, output_dir: str,
-             founder_linkedin_urls: dict = None, company_linkedin_url: str = None):
+             founder_linkedin_urls: dict = None, company_linkedin_url: str = None,
+             template_id: str = None):
     """Run extraction in a background thread."""
     # Add project root to path so imports work
     project_root = str(Path(__file__).parent.parent)
@@ -88,6 +107,8 @@ def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, out
     try:
         update_job_sync(job_id, status="processing", current_step="Starting extraction", progress_pct=0)
 
+        template_config = _load_template_config(template_id)
+
         # Capture stdout for progress tracking
         writer = ProgressWriter(job_id, sys.stdout)
         with contextlib.redirect_stdout(writer):
@@ -99,6 +120,7 @@ def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, out
                 founder_linkedin_urls=founder_linkedin_urls,
                 company_linkedin_url=company_linkedin_url,
                 job_id=job_id,
+                template_config=template_config,
             )
 
         # Save outputs
@@ -180,7 +202,11 @@ def start_job(job_id: str, dataroom_path: str, company_name: str, model: str, ou
     thread = threading.Thread(
         target=_run_job,
         args=(job_id, dataroom_path, company_name, model, output_dir),
-        kwargs={"founder_linkedin_urls": founder_linkedin_urls, "company_linkedin_url": company_linkedin_url},
+        kwargs={
+            "founder_linkedin_urls": founder_linkedin_urls,
+            "company_linkedin_url": company_linkedin_url,
+            "template_id": template_id,
+        },
         daemon=True,
     )
     thread.start()
