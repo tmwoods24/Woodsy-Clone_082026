@@ -41,7 +41,7 @@ from web.database import (
     list_templates_by_org, set_template_org,
     touch_template_last_used, set_default_template,
     create_template_version, get_template_versions,
-    get_template_version, restore_template_version,
+    get_template_version, restore_template_version, get_template_config_as_of,
     create_memo_analysis_job, get_memo_analysis_job, list_memo_analysis_jobs,
     list_novel_sections, approve_novel_section, reject_novel_section,
     update_novel_section_prompt,
@@ -259,6 +259,21 @@ async def create_extraction_job(request: Request):
     if not company_name:
         raise HTTPException(status_code=400, detail="Company name is required")
 
+    # Memo type — "diligence" (default) or "ic_decision" (post-investment IC memo)
+    memo_type = form.get("memo_type", "diligence").strip() or "diligence"
+    if memo_type not in ("diligence", "ic_decision"):
+        memo_type = "diligence"
+    deal_context = form.get("deal_context", "").strip() or None
+    recommendation_check_size = form.get("recommendation_check_size", "").strip() or None
+
+    if memo_type == "ic_decision" and not recommendation_check_size:
+        raise HTTPException(status_code=400, detail="Recommendation/check size is required for IC decision memos")
+
+    memo_writer = None
+    if memo_type == "ic_decision" and user_email:
+        writer_user = await get_user(user_email)
+        memo_writer = (writer_user or {}).get("name")
+
     # Collect files and their categories (sent as parallel arrays from JS)
     files = form.getlist("files")
     categories = form.getlist("categories")
@@ -318,7 +333,9 @@ async def create_extraction_job(request: Request):
             template_id = None  # ignore unknown template_id
 
     await create_job(job_id, company_name, model, filenames, str(dataroom_path), str(output_dir),
-                     user_email=user_email, template_id=template_id, template_version=template_version)
+                     user_email=user_email, template_id=template_id, template_version=template_version,
+                     memo_type=memo_type, deal_context=deal_context,
+                     recommendation_check_size=recommendation_check_size)
 
     # Fire-and-forget: record that this template was used
     if template_id:
@@ -327,7 +344,9 @@ async def create_extraction_job(request: Request):
     # Launch background extraction
     start_job(job_id, str(dataroom_path), company_name, model, str(output_dir),
               founder_linkedin_urls=linkedin_urls, company_linkedin_url=company_linkedin_url,
-              template_id=template_id, template_version=template_version)
+              template_id=template_id, template_version=template_version,
+              memo_mode=memo_type, deal_context=deal_context,
+              recommendation_check_size=recommendation_check_size, memo_writer=memo_writer)
 
     return JSONResponse({"job_id": job_id, "status": "pending"})
 
@@ -1780,6 +1799,72 @@ async def guided_setup(request: Request):
         row = await create_template(user_email=user_email, config_dict=config_dict)
 
         # Step 9: return
+        return JSONResponse({
+            "template_id": row["id"],
+            "estimated_cost": base_config.estimate_token_cost(),
+        }, status_code=201)
+
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except Exception:
+        return JSONResponse({"error": "internal error"}, status_code=500)
+
+
+@router.post("/templates/post-decision-setup", status_code=201)
+async def post_decision_setup(request: Request):
+    """
+    Creates a new template for a post-investment IC decision memo, seeded from
+    the guided-setup inputs (stage, tech_stack, focus_category, sub_vertical,
+    diligence lenses, framework) of a PAST completed job's template — pinned to
+    the template as it existed when that job actually ran, not any edits made
+    to it since for other companies. Auth required.
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_email = get_current_user_email(request)
+
+    limit_err = await _check_template_limit(user_email)
+    if limit_err is not None:
+        return limit_err
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+    source_job_id = body.get("source_job_id", "").strip()
+    if not source_job_id:
+        return JSONResponse({"error": "source_job_id is required"}, status_code=400)
+
+    source_job = await get_job(source_job_id)
+    if not source_job:
+        return JSONResponse({"error": "Source job not found"}, status_code=404)
+    await check_resource_ownership(source_job.get("user_email"), user_email)
+
+    source_template_id = source_job.get("template_id")
+    if not source_template_id:
+        return JSONResponse(
+            {
+                "error": "no_source_template",
+                "detail": "That memo wasn't generated from a saved template, so there's nothing to carry forward. Use Guided Setup instead.",
+            },
+            status_code=400,
+        )
+
+    try:
+        config_dict = await get_template_config_as_of(source_template_id, source_job.get("template_version"))
+        if config_dict is None:
+            return JSONResponse({"error": "Source template no longer exists"}, status_code=404)
+
+        base_config = TemplateConfig(**config_dict)
+        base_config.template_id = str(uuid.uuid4())
+        base_config.name = f"IC Memo: {source_job.get('company_name', '')}"
+        base_config.is_default = False
+        base_config.is_system = False
+        base_config.created_by = user_email
+
+        row = await create_template(user_email=user_email, config_dict=base_config.to_versioned_dict())
+
         return JSONResponse({
             "template_id": row["id"],
             "estimated_cost": base_config.estimate_token_cost(),

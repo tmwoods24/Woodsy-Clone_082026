@@ -935,6 +935,17 @@ class InvestmentMemo(BaseModel):
     date_prepared: date = Field(default_factory=date.today)
     prepared_by: str = Field(default="AI Diligence Agent")
 
+    # Memo type — "diligence" (default, pre-investment) or "ic_decision"
+    # (post-investment IC presentation memo). Drives prompt tone/section
+    # framing in extract_full_memo() and title-page rendering in
+    # format_memo_docx()/format_memo_markdown().
+    memo_type: Literal["diligence", "ic_decision"] = "diligence"
+    memo_writer: Optional[str] = None
+    thesis_theme: Optional[str] = None
+    amount_raising: Optional[str] = None
+    recommendation_check_size: Optional[str] = None
+    deal_context: Optional[str] = None
+
     # Sections
     executive_summary: ExecutiveSummary
     management_team: ManagementTeam

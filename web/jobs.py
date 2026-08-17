@@ -94,7 +94,8 @@ def _load_template_config(template_id: str):
 
 def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, output_dir: str,
              founder_linkedin_urls: dict = None, company_linkedin_url: str = None,
-             template_id: str = None):
+             template_id: str = None, memo_mode: str = "diligence", deal_context: str = None,
+             recommendation_check_size: str = None, memo_writer: str = None):
     """Run extraction in a background thread."""
     # Add project root to path so imports work
     project_root = str(Path(__file__).parent.parent)
@@ -121,6 +122,10 @@ def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, out
                 company_linkedin_url=company_linkedin_url,
                 job_id=job_id,
                 template_config=template_config,
+                memo_mode=memo_mode,
+                deal_context=deal_context,
+                recommendation_check_size=recommendation_check_size,
+                memo_writer=memo_writer,
             )
 
         # Save outputs
@@ -147,20 +152,23 @@ def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, out
         # === COMPANION FILES ===
         update_job_sync(job_id, current_step="Generating companion files", progress_pct=93)
 
-        # Short Form Memo (requires LLM call)
-        try:
-            from extract_memo import generate_short_form_memo, format_short_form_docx
-            if model.startswith("claude-"):
-                import anthropic
-                llm_client = anthropic.Anthropic()
-            else:
-                from openai import OpenAI
-                llm_client = OpenAI()
+        # Short Form Memo (requires LLM call) — skipped for IC mode: its schema
+        # (ShortFormMemo.next_steps) is framed around open questions / recommended
+        # diligence steps, which conflicts with "diligence is closed."
+        if memo_mode != "ic_decision":
+            try:
+                from extract_memo import generate_short_form_memo, format_short_form_docx
+                if model.startswith("claude-"):
+                    import anthropic
+                    llm_client = anthropic.Anthropic()
+                else:
+                    from openai import OpenAI
+                    llm_client = OpenAI()
 
-            short_form = generate_short_form_memo(llm_client, memo, model=model)
-            format_short_form_docx(short_form, company_name, str(out / f"{name}_short_memo.docx"))
-        except Exception as e:
-            print(f"  [WARN] Short form generation failed: {e}")
+                short_form = generate_short_form_memo(llm_client, memo, model=model)
+                format_short_form_docx(short_form, company_name, str(out / f"{name}_short_memo.docx"))
+            except Exception as e:
+                print(f"  [WARN] Short form generation failed: {e}")
 
         # Discrepancy Tracker (no LLM call)
         try:
@@ -198,7 +206,9 @@ def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, out
 
 def start_job(job_id: str, dataroom_path: str, company_name: str, model: str, output_dir: str,
               founder_linkedin_urls: dict = None, company_linkedin_url: str = None,
-              template_id: str = None, template_version: str = None):
+              template_id: str = None, template_version: str = None,
+              memo_mode: str = "diligence", deal_context: str = None,
+              recommendation_check_size: str = None, memo_writer: str = None):
     thread = threading.Thread(
         target=_run_job,
         args=(job_id, dataroom_path, company_name, model, output_dir),
@@ -206,6 +216,10 @@ def start_job(job_id: str, dataroom_path: str, company_name: str, model: str, ou
             "founder_linkedin_urls": founder_linkedin_urls,
             "company_linkedin_url": company_linkedin_url,
             "template_id": template_id,
+            "memo_mode": memo_mode,
+            "deal_context": deal_context,
+            "recommendation_check_size": recommendation_check_size,
+            "memo_writer": memo_writer,
         },
         daemon=True,
     )

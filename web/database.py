@@ -275,6 +275,9 @@ async def init_db():
             ("template_id TEXT", "jobs"),
             ("template_version TEXT", "jobs"),
             ("last_used_at TEXT", "templates"),
+            ("memo_type TEXT DEFAULT 'diligence'", "jobs"),
+            ("deal_context TEXT", "jobs"),
+            ("recommendation_check_size TEXT", "jobs"),
         ]:
             try:
                 await db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
@@ -423,12 +426,14 @@ async def use_invite_code(code: str, email: str) -> str | None:
 
 
 async def create_job(job_id, company_name, model, files_uploaded, dataroom_path, output_dir, user_email=None,
-                     template_id: str = None, template_version: str = None):
+                     template_id: str = None, template_version: str = None,
+                     memo_type: str = "diligence", deal_context: str = None,
+                     recommendation_check_size: str = None):
     async with aiosqlite.connect(str(DB_PATH)) as db:
         await db.execute(
-            """INSERT INTO jobs (id, company_name, model, status, files_uploaded, dataroom_path, output_dir, file_count, user_email, template_id, template_version)
-               VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)""",
-            (job_id, company_name, model, json.dumps(files_uploaded), dataroom_path, output_dir, len(files_uploaded), user_email, template_id, template_version)
+            """INSERT INTO jobs (id, company_name, model, status, files_uploaded, dataroom_path, output_dir, file_count, user_email, template_id, template_version, memo_type, deal_context, recommendation_check_size)
+               VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (job_id, company_name, model, json.dumps(files_uploaded), dataroom_path, output_dir, len(files_uploaded), user_email, template_id, template_version, memo_type, deal_context, recommendation_check_size)
         )
         await db.commit()
 
@@ -1819,6 +1824,31 @@ async def get_template_version(template_id: str, version_number: int) -> dict | 
     d = dict(row)
     d["config"] = json.loads(d["config"])
     return d
+
+
+async def get_template_config_as_of(template_id: str, as_of_updated_at: str | None) -> dict | None:
+    """
+    Return a template's config dict as it existed at a specific point in time,
+    matched by the TemplateConfig.updated_at timestamp embedded in the config
+    itself (this is what jobs.template_version stores — a snapshot marker, not
+    a template_versions.version_number). Falls back to the live current config
+    if no matching historical snapshot is found (e.g. the template was never
+    edited since, or the snapshot aged out of the 10-version cap) — logging a
+    warning in the latter case rather than silently pretending precision that
+    isn't there.
+    """
+    live = await get_template(template_id)
+    if live is None:
+        return None
+    if as_of_updated_at is None or live.get("updated_at") == as_of_updated_at:
+        return json.loads(live["config"])
+
+    for version in await get_template_versions(template_id):
+        if version["config"].get("updated_at") == as_of_updated_at:
+            return version["config"]
+
+    print(f"  [WARN] No template_versions snapshot matched {template_id} @ {as_of_updated_at}; using live config")
+    return json.loads(live["config"])
 
 
 async def restore_template_version(

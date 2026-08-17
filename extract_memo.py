@@ -36,7 +36,7 @@ from schemas import (
     ShortFormMemo, ShortFormSection
 )
 from rag_setup import initialize_rag, RAGManager
-from specialist_prompts import SPECIALIST_PROMPTS
+from specialist_prompts import SPECIALIST_PROMPTS, BASE_RULES, build_ic_base_rules, IC_RISK_ANALYST_PROMPT
 from enrichment.manager import EnrichmentManager
 from enrichment.config import EnrichmentConfig, DEFAULT_ENRICHMENT_CONFIG
 from enrichment.schemas import EnrichmentResults
@@ -643,6 +643,81 @@ def _infer_sector_stage(chunks: List["DocumentChunk"], company_name: str) -> dic
         return {}
 
 
+def _infer_thesis_theme(chunks: List["DocumentChunk"], company_name: str, deal_context: Optional[str]) -> Optional[str]:
+    """
+    Cheap Haiku fallback (IC memo only) to infer a short freeform label for this
+    specific deal's investment thesis rationale -- NOT matched against any fixed
+    taxonomy (none exists in this app). Weights deal_context when present, since
+    the fund's own stated rationale is the most authoritative signal available.
+    Best-effort only -- returns None on any failure.
+    """
+    try:
+        import anthropic
+        sample = "\n\n".join(c.content[:1000] for c in chunks[:8])
+        context_line = f'\n\nThe fund has stated this rationale for the deal: "{deal_context}"' if deal_context else ""
+        response = anthropic.Anthropic().messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=100,
+            temperature=0.1,
+            messages=[{
+                "role": "user",
+                "content": (
+                    f"Based on this excerpt from {company_name}'s data room, write a short "
+                    '(3-6 word) freeform label describing THIS SPECIFIC deal\'s investment '
+                    'thesis -- e.g. "AI-native vertical SaaS" or "Water Infrastructure / '
+                    'Climate Adaptation". Do not match against any predefined category list; '
+                    f"invent a label specific to this deal.{context_line}\n\n"
+                    'Return ONLY a JSON object: {"thesis_theme": "..."} — use null if it '
+                    f"truly can't be inferred.\n\nEXCERPT:\n{sample}"
+                ),
+            }],
+        )
+        result = _extract_json_from_text(_get_anthropic_text(response))
+        return result.get("thesis_theme") or None
+    except Exception as e:
+        print(f"  [WARN] Thesis theme inference failed: {e}")
+        return None
+
+
+def _infer_amount_raising(chunks: List["DocumentChunk"], company_name: str, sections: dict) -> Optional[str]:
+    """
+    Determine the company's total round size (IC memo only) — distinct from the
+    fund's own check size. Priority: reuse InvestmentFit.raise_amount if a
+    template already extracted that optional section (avoids a redundant call,
+    reuses an already-vetted extractor for this exact figure — checked against
+    the raw `sections` dict since InvestmentMemo isn't constructed yet at this
+    point in the pipeline); else a cheap Haiku fallback identical in shape to
+    _infer_sector_stage; else None.
+    """
+    investment_fit = sections.get("investment_fit") or {}
+    if isinstance(investment_fit, dict) and investment_fit.get("raise_amount"):
+        return investment_fit["raise_amount"]
+
+    try:
+        import anthropic
+        sample = "\n\n".join(c.content[:1000] for c in chunks[:8])
+        response = anthropic.Anthropic().messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=100,
+            temperature=0.1,
+            messages=[{
+                "role": "user",
+                "content": (
+                    f"Based on this excerpt from {company_name}'s data room, infer the "
+                    "TOTAL round size the company is raising in this financing (not any "
+                    'single investor\'s check size). Return ONLY a JSON object: '
+                    '{"amount_raising": "..."} (e.g. "$3M Seed round") — use null if it '
+                    f"truly can't be inferred.\n\nEXCERPT:\n{sample}"
+                ),
+            }],
+        )
+        result = _extract_json_from_text(_get_anthropic_text(response))
+        return result.get("amount_raising") or None
+    except Exception as e:
+        print(f"  [WARN] Amount raising inference failed: {e}")
+        return None
+
+
 def _extract_json_from_text(text: str) -> dict:
     """Extract JSON from LLM response, handling markdown code fences."""
     text = _strip_lone_surrogates(text)
@@ -757,6 +832,8 @@ def synthesize_memo(
     max_retries: int = 3,
     enrichment_results: Optional[EnrichmentResults] = None,
     token_counter: Optional[TokenUsage] = None,
+    memo_mode: str = "diligence",
+    deal_context: Optional[str] = None,
 ) -> SynthesisOutput:
     """
     Phase 2 synthesis: cross-reference all 10 specialist sections and produce
@@ -768,11 +845,21 @@ def synthesize_memo(
         model: Model to use for synthesis
         verbose: Print progress
         max_retries: Retry count for rate limits
+        memo_mode: "diligence" or "ic_decision" — selects the synthesis prompt
+        deal_context: Free-text deal rationale (ic_decision mode only), used to
+            calibrate the rewritten Executive Summary's tone
 
     Returns:
         SynthesisOutput with revised exec summary and cross-section analysis
     """
-    from specialist_prompts import SYNTHESIS_AGENT_PROMPT
+    if memo_mode == "ic_decision":
+        from specialist_prompts import IC_SYNTHESIS_AGENT_PROMPT
+        synthesis_prompt = IC_SYNTHESIS_AGENT_PROMPT.replace(
+            BASE_RULES, build_ic_base_rules(deal_context)
+        )
+    else:
+        from specialist_prompts import SYNTHESIS_AGENT_PROMPT
+        synthesis_prompt = SYNTHESIS_AGENT_PROMPT
 
     is_anthropic = hasattr(client, "messages") and not hasattr(client, "chat")
 
@@ -847,7 +934,7 @@ Return ONLY valid JSON matching the SynthesisOutput schema."""
                 with client.messages.stream(
                     model=model,
                     max_tokens=32000,
-                    system=SYNTHESIS_AGENT_PROMPT,
+                    system=synthesis_prompt,
                     messages=[{"role": "user", "content": prompt}],
                     **extra_kwargs,
                 ) as stream:
@@ -863,7 +950,7 @@ Return ONLY valid JSON matching the SynthesisOutput schema."""
                     model=model,
                     max_tokens=32000,
                     messages=[
-                        {"role": "system", "content": SYNTHESIS_AGENT_PROMPT},
+                        {"role": "system", "content": synthesis_prompt},
                         {"role": "user", "content": prompt}
                     ],
                     response_format={"type": "json_object"},
@@ -1132,6 +1219,10 @@ def extract_full_memo(
     company_linkedin_url: Optional[str] = None,
     job_id: Optional[str] = None,
     template_config: Optional["TemplateConfig"] = None,
+    memo_mode: str = "diligence",
+    deal_context: Optional[str] = None,
+    recommendation_check_size: Optional[str] = None,
+    memo_writer: Optional[str] = None,
 ) -> InvestmentMemo:
     """
     Extract a complete investment memo from a data room.
@@ -1145,6 +1236,12 @@ def extract_full_memo(
         top_k: Number of chunks to retrieve per section (if use_rag=True)
         use_query_expansion: Use multiple queries per section for better coverage
         use_synthesis: Run Phase 2 synthesis to cross-reference sections and rewrite exec summary
+        memo_mode: "diligence" (default, pre-investment) or "ic_decision" (post-investment
+            IC presentation memo) — swaps prompt tone/risk-section framing, see specialist_prompts.py
+        deal_context: Free-text description of the fund's actual conviction/rationale for this
+            deal (ic_decision mode only) — calibrates tone, see build_ic_base_rules()
+        recommendation_check_size: e.g. "$50,000 follow-on" (ic_decision mode only)
+        memo_writer: Name of the person generating the memo (ic_decision mode only)
 
     Returns:
         Complete InvestmentMemo object
@@ -1241,6 +1338,20 @@ def extract_full_memo(
         ("Risks & Open Questions", RisksOpenQuestions, "risks_open_questions"),
     ]
 
+    # IC mode: same 10 analytical frameworks, tone/risk-framing swapped for a
+    # post-investment memo. See specialist_prompts.py build_ic_base_rules().
+    if memo_mode == "ic_decision":
+        ic_base_rules = build_ic_base_rules(deal_context)
+        active_specialist_prompts = {
+            name: prompt.replace(BASE_RULES, ic_base_rules)
+            for name, prompt in SPECIALIST_PROMPTS.items()
+        }
+        active_specialist_prompts["Risks & Open Questions"] = IC_RISK_ANALYST_PROMPT.replace(
+            BASE_RULES, ic_base_rules
+        )
+    else:
+        active_specialist_prompts = SPECIALIST_PROMPTS
+
     def _process_section(section_name, schema_class, field_name, section_index):
         """Process a single section: retrieve chunks + extract via LLM.
 
@@ -1253,7 +1364,7 @@ def extract_full_memo(
         section_id = field_name
         if compiled is not None:
             specialist_prompt = compiled["compiled_prompts"].get(
-                section_id, SPECIALIST_PROMPTS.get(section_name)
+                section_id, active_specialist_prompts.get(section_name)
             )
             if use_rag and rag_manager:
                 params = compiled["retrieval_params"].get(section_id, {})
@@ -1313,7 +1424,7 @@ def extract_full_memo(
         retrieved_sources = [chunk.source_file for chunk in relevant_chunks]
 
         # Use specialist prompt if available
-        specialist_prompt = SPECIALIST_PROMPTS.get(section_name)
+        specialist_prompt = active_specialist_prompts.get(section_name)
         if verbose and specialist_prompt:
             analyst_line = specialist_prompt.split('\n')[0]
             print(f"  [{section_index+1}/10] {section_name} specialist: {analyst_line[:60]}...")
@@ -1419,6 +1530,13 @@ def extract_full_memo(
         sector = sector or inferred.get("sector") or "Not specified"
         stage = stage or inferred.get("stage") or "Not specified"
 
+    # IC mode only: infer the header-table fields that have no other source.
+    thesis_theme = None
+    amount_raising = None
+    if memo_mode == "ic_decision":
+        thesis_theme = _infer_thesis_theme(chunks, company_name, deal_context) or "Not specified"
+        amount_raising = _infer_amount_raising(chunks, company_name, sections) or "Not specified"
+
     # Build the full memo
     memo = InvestmentMemo(
         company_name=company_name,
@@ -1426,6 +1544,12 @@ def extract_full_memo(
         stage=stage,
         date_prepared=date.today(),
         prepared_by="AI Diligence Agent",
+        memo_type=memo_mode,
+        memo_writer=memo_writer,
+        thesis_theme=thesis_theme,
+        amount_raising=amount_raising,
+        recommendation_check_size=recommendation_check_size,
+        deal_context=deal_context,
 
         executive_summary=safe_section(ExecutiveSummary, sections.get("executive_summary")),
         management_team=safe_section(ManagementTeam, sections.get("management_team")),
@@ -1509,6 +1633,8 @@ def extract_full_memo(
                 verbose=verbose,
                 enrichment_results=enrichment_results,
                 token_counter=token_counter,
+                memo_mode=memo_mode,
+                deal_context=deal_context,
             )
             memo = apply_synthesis(memo, synthesis, verbose=verbose)
         except Exception as e:
@@ -1630,9 +1756,25 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
     else:
         ms_mgmt = ms_market = ms_model = ms_momentum = ms_moat = "[Data unavailable]"
 
-    md = f"""# Investment Memo: {memo.company_name}
+    is_ic_memo = memo.memo_type == "ic_decision"
 
-**Prepared:** {memo.date_prepared}
+    if is_ic_memo:
+        context_table_md = (
+            "\n| | | | |\n"
+            "|---|---|---|---|\n"
+            f"| **Memo Writer** | {memo.memo_writer or 'Not specified'} | **Date** | {memo.date_prepared} |\n"
+            f"| **Company Name** | {memo.company_name} | **Stage** | {memo.stage} |\n"
+            f"| **Thesis Theme(s)** | {memo.thesis_theme or 'Not specified'} | **Amount Raising** | {memo.amount_raising or 'Not specified'} |\n"
+        )
+        deal_context_md = f"\n*Deal Context: {memo.deal_context}*\n" if memo.deal_context else ""
+        header_block = f"""## Deal Team Assessment
+
+**Recommendation/Check Size:** {memo.recommendation_check_size or '_______________'}
+
+**Rationale:** _______________
+{context_table_md}{deal_context_md}"""
+    else:
+        header_block = f"""**Prepared:** {memo.date_prepared}
 **Sector:** {memo.sector}
 **Stage:** {memo.stage}
 **Prepared by:** {memo.prepared_by}
@@ -1643,7 +1785,11 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
 
 **Recommendation:** _______________
 
-**Rationale:** _______________
+**Rationale:** _______________"""
+
+    md = f"""# Investment Memo: {memo.company_name}
+
+{header_block}
 
 ---
 
@@ -1929,29 +2075,39 @@ def format_memo_markdown(memo: InvestmentMemo) -> str:
     except Exception as e:
         md += f"\n---\n\n## 6. Moat & Defensibility\n\n*[Section formatting failed: {e}]*\n"
 
-    # --- Section 7: Risks & Open Questions ---
+    # --- Section 7: Risks & Open Questions / Key Risks & Mitigants ---
     try:
+        section7_heading = "Key Risks & Mitigants" if is_ic_memo else "Risks & Open Questions"
         md += f"""
 ---
 
-## 7. Risks & Open Questions
+## 7. {section7_heading}
 
 **What Could Kill This:** {memo.risks_open_questions.what_could_kill}
 
 **Unproven Assumptions:** {_safe_join(memo.risks_open_questions.unproven_assumptions)}
 
 **Execution Bottlenecks:** {_safe_join(memo.risks_open_questions.execution_bottlenecks)}
-
-### Questions for Founders
 """
-        if memo.risks_open_questions.questions_for_founders:
-            for q in memo.risks_open_questions.questions_for_founders:
-                q_str = str(q)
-                # Topic headers (non-question short strings) render as bold subheaders
-                if not q_str.strip().endswith('?') and len(q_str) < 60:
-                    md += f"\n**{q_str}**\n"
-                else:
-                    md += f"- {q_str}\n"
+        if is_ic_memo:
+            if memo.risks_open_questions.risks:
+                md += "\n### Risks & Mitigants\n"
+                for risk in memo.risks_open_questions.risks:
+                    category_label = risk.category.value.replace('_', ' ').title()
+                    md += f"\n- **{category_label}:** {risk.description}"
+                    if risk.mitigation:
+                        md += f"\n  *Mitigation: {risk.mitigation}*"
+            # Diligence is closed for this memo type — no founder questions.
+        else:
+            md += "\n### Questions for Founders\n"
+            if memo.risks_open_questions.questions_for_founders:
+                for q in memo.risks_open_questions.questions_for_founders:
+                    q_str = str(q)
+                    # Topic headers (non-question short strings) render as bold subheaders
+                    if not q_str.strip().endswith('?') and len(q_str) < 60:
+                        md += f"\n**{q_str}**\n"
+                    else:
+                        md += f"- {q_str}\n"
 
         md += f"""
 **Summary:** {memo.risks_open_questions.summary}
@@ -2026,6 +2182,7 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
 
     # Set up heading styles with Avenir Next LT Pro Demi + olive green
     from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
     OLIVE_GREEN = RGBColor(0x4F, 0x6D, 0x28)
     CITATION_BLUE = RGBColor(0x1A, 0x55, 0x9E)
     EXTERNAL_PURPLE = RGBColor(0x7B, 0x2D, 0x8B)
@@ -2045,28 +2202,66 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
         run.font.name = 'Avenir Next LT Pro Demi'
         run.font.color.rgb = OLIVE_GREEN
 
-    # === HEADER INFO ===
-    header_para = doc.add_paragraph()
-    header_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    header_para.add_run(f'Prepared: {memo.date_prepared}\n').bold = False
-    header_para.add_run(f'Sector: {memo.sector}\n')
-    header_para.add_run(f'Stage: {memo.stage}\n')
-    header_para.add_run(f'Prepared by: {memo.prepared_by}')
+    is_ic_memo = memo.memo_type == "ic_decision"
 
-    doc.add_paragraph()  # Spacer
+    # === HEADER INFO (diligence memo only — IC memo uses the table below instead) ===
+    if not is_ic_memo:
+        header_para = doc.add_paragraph()
+        header_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        header_para.add_run(f'Prepared: {memo.date_prepared}\n').bold = False
+        header_para.add_run(f'Sector: {memo.sector}\n')
+        header_para.add_run(f'Stage: {memo.stage}\n')
+        header_para.add_run(f'Prepared by: {memo.prepared_by}')
+
+        doc.add_paragraph()  # Spacer
 
     # === TEAM ASSESSMENT (blank for human analysts) ===
-    ta_heading = doc.add_heading('Team Assessment', level=1)
+    ta_heading = doc.add_heading('Deal Team Assessment' if is_ic_memo else 'Team Assessment', level=1)
     for run in ta_heading.runs:
         run.font.name = 'Avenir Next LT Pro Demi'
 
     rec_para = doc.add_paragraph()
-    rec_para.add_run('Recommendation: ').bold = True
-    rec_para.add_run('_______________')
+    if is_ic_memo:
+        rec_para.add_run('Recommendation/Check Size: ').bold = True
+        rec_para.add_run(memo.recommendation_check_size or '_______________')
+    else:
+        rec_para.add_run('Recommendation: ').bold = True
+        rec_para.add_run('_______________')
 
     rat_para = doc.add_paragraph()
     rat_para.add_run('Rationale: ').bold = True
     rat_para.add_run('_______________')
+
+    # === DEAL CONTEXT TABLE (IC memo only) ===
+    if is_ic_memo:
+        doc.add_paragraph()  # Spacer
+
+        context_table = doc.add_table(rows=3, cols=4)
+        context_table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        context_table.style = 'Table Grid'
+        rows_data = [
+            ("Memo Writer", memo.memo_writer or "Not specified", "Date", str(memo.date_prepared)),
+            ("Company Name", memo.company_name, "Stage", memo.stage),
+            ("Thesis Theme(s)", memo.thesis_theme or "Not specified", "Amount Raising", memo.amount_raising or "Not specified"),
+        ]
+        for row, (l1, v1, l2, v2) in zip(context_table.rows, rows_data):
+            for cell, text, bold in ((row.cells[0], l1, True), (row.cells[1], v1, False),
+                                      (row.cells[2], l2, True), (row.cells[3], v2, False)):
+                cell.text = ""
+                run = cell.paragraphs[0].add_run(text)
+                run.bold = bold
+                if bold:
+                    shading = OxmlElement('w:shd')
+                    shading.set(qn('w:fill'), 'F2F2F2')
+                    cell._tc.get_or_add_tcPr().append(shading)
+
+        if memo.deal_context:
+            doc.add_paragraph()  # Spacer
+            context_para = doc.add_paragraph()
+            context_run = context_para.add_run(f'Deal Context: {memo.deal_context}')
+            context_run.italic = True
+            context_run.font.size = Pt(10)
+            context_run.font.color.rgb = RGBColor(0x66, 0x66, 0x66)
 
     doc.add_paragraph()  # Spacer
 
@@ -2496,16 +2691,32 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
     except Exception as e:
         _section_failed('6. Moat & Defensibility', e)
 
-    # === SECTION 7: RISKS & OPEN QUESTIONS ===
+    # === SECTION 7: RISKS & OPEN QUESTIONS / KEY RISKS & MITIGANTS ===
     try:
         _reset_section_refs()
-        doc.add_heading('7. Risks & Open Questions', level=1)
+        doc.add_heading('7. Key Risks & Mitigants' if is_ic_memo else '7. Risks & Open Questions', level=1)
         add_labeled_para('What Could Kill This', memo.risks_open_questions.what_could_kill)
         if memo.risks_open_questions.unproven_assumptions:
             add_labeled_para('Unproven Assumptions', _safe_join_docx(memo.risks_open_questions.unproven_assumptions))
         if memo.risks_open_questions.execution_bottlenecks:
             add_labeled_para('Execution Bottlenecks', _safe_join_docx(memo.risks_open_questions.execution_bottlenecks))
-        if memo.risks_open_questions.questions_for_founders:
+        if is_ic_memo:
+            if memo.risks_open_questions.risks:
+                doc.add_heading('Risks & Mitigants', level=2)
+                for risk in memo.risks_open_questions.risks:
+                    p = doc.add_paragraph(style='List Bullet')
+                    category_label = risk.category.value.replace('_', ' ').title()
+                    p.add_run(f'{category_label}: ').bold = True
+                    _add_text_with_citations(p, risk.description)
+                    if risk.mitigation:
+                        mit_p = doc.add_paragraph()
+                        mit_run = mit_p.add_run('Mitigation: ')
+                        mit_run.italic = True
+                        mit_run.bold = True
+                        mit_text_run = mit_p.add_run(risk.mitigation)
+                        mit_text_run.italic = True
+            # Diligence is closed for this memo type — no founder questions.
+        elif memo.risks_open_questions.questions_for_founders:
             doc.add_heading('Questions for Founders', level=2)
             for q in memo.risks_open_questions.questions_for_founders:
                 q_str = str(q)
