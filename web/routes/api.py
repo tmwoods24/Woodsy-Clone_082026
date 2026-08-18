@@ -264,7 +264,8 @@ async def create_extraction_job(request: Request):
     if memo_type not in ("diligence", "ic_decision"):
         memo_type = "diligence"
     deal_context = form.get("deal_context", "").strip() or None
-    recommendation_check_size = form.get("recommendation_check_size", "").strip() or None
+    # Frontend sends this as "check_size" — internal name stays recommendation_check_size.
+    recommendation_check_size = form.get("check_size", "").strip() or None
 
     if memo_type == "ic_decision" and not recommendation_check_size:
         raise HTTPException(status_code=400, detail="Recommendation/check size is required for IC decision memos")
