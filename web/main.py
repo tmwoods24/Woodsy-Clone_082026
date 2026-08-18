@@ -5,7 +5,7 @@ from fastapi.staticfiles import StaticFiles
 
 import logging
 from web.config import (
-    STATIC_DIR, EXTRA_CORS_ORIGINS, OUTPUT_DIR, DB_PATH, PERSISTENT_DIR,
+    STATIC_DIR, EXTRA_CORS_ORIGINS, OUTPUT_DIR, UPLOAD_BASE, DB_PATH, PERSISTENT_DIR,
     STRIPE_SECRET_KEY,
     STRIPE_PRICE_PONY, STRIPE_PRICE_CENTAUR, STRIPE_PRICE_UNICORN,
     STRIPE_PRICE_TOPUP_50, STRIPE_PRICE_TOPUP_100, STRIPE_PRICE_TOPUP_150,
@@ -57,6 +57,7 @@ async def lifespan(app: FastAPI):
         logger.warning("[stripe] STRIPE_SECRET_KEY is not set — billing will not work")
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    UPLOAD_BASE.mkdir(parents=True, exist_ok=True)
     await init_db()
     await init_dataroom_tables()
     yield

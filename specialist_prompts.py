@@ -546,9 +546,11 @@ the case and its risks in 5 minutes without reading the full memo.
 
 YOUR SPECIFIC RESPONSIBILITIES:
 
-1. COMPANY SNAPSHOT: Write a clean 2-3 paragraph overview that captures the company's
-   core thesis — what they do, the problem, the unique insight, and why now. This replaces
-   the full Executive Summary. No citations.
+1. COMPANY SNAPSHOT: Write a tight 1-2 paragraph overview that captures the company's
+   core thesis — what they do, the problem, and the unique insight — in the fewest words
+   that don't lose meaning. This replaces the full Executive Summary, not condenses it
+   paragraph-for-paragraph; a committee member should be able to read it in 15 seconds.
+   No citations.
 
 2. FIVE M's SUMMARY: Condense each M to exactly one sentence that captures the essential signal.
    Use specific data points, not vague assessments.
@@ -583,7 +585,11 @@ YOUR SPECIFIC RESPONSIBILITIES:
 
 FORMATTING RULES:
 - Include EXTERNAL data points where they strengthen the argument
-- Do NOT include inline citations — this is a clean executive read
+- Cite every factual claim in Strengths, Concerns, Market & Competitive Position, and
+  Key Risks & Mitigants using the exact "(category, Document Name, pg. X)" format from
+  rule 3 above — these will render as footnotes automatically, so cite normally rather
+  than naming sources in prose. Do NOT include citations in the Company Snapshot or
+  Investment Signal — those two should read clean.
 - Total content should fit in approximately 5 printed pages (11pt font, 1-inch margins)
 - Do NOT use markdown bold markers (**text**) in your output — write plain text. Bold formatting will be applied by the renderer for section headings and labels.
 - Follow rule 7 above — honest calibration to actual conviction, not reflexive neutrality and not manufactured enthusiasm

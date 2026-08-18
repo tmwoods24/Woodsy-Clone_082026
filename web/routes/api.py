@@ -3,7 +3,6 @@ import json
 import logging
 import shutil
 import uuid
-import tempfile
 from pathlib import Path
 from typing import List
 
@@ -13,7 +12,7 @@ from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 
 from web.auth import hash_password, verify_password, create_session_token, is_authenticated, get_current_user_email, check_entitlement, check_resource_ownership
 from web.config import (
-    ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY,
+    ALLOWED_EXTENSIONS, OUTPUT_DIR, APP_SECRET_KEY, UPLOAD_BASE,
     ADMIN_EMAIL, RESEND_API_KEY, EMAIL_FROM, DB_PATH, PERSISTENT_DIR, MAX_UPLOAD_SIZE_MB,
     STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
     STRIPE_PRICE_PONY, STRIPE_PRICE_CENTAUR, STRIPE_PRICE_UNICORN,
@@ -70,7 +69,15 @@ from web.jobs import start_job
 
 router = APIRouter()
 
-UPLOAD_BASE = Path(tempfile.gettempdir()) / "vc_diligence"
+# Map friendly model names to actual API model IDs — shared by job creation and rerun.
+MODEL_ALIASES = {
+    "claude-sonnet": "claude-sonnet-5",
+    "claude-opus": "claude-opus-5",
+    "claude-4.5-haiku": "claude-haiku-4-5-20251001",
+    "gpt-5.6": "gpt-5.6-sol",
+    "gpt-5.6-sol": "gpt-5.6-sol",
+    "gpt-5.6-luna": "gpt-5.6-luna",
+}
 
 
 # --- Debug ---
@@ -220,16 +227,6 @@ async def create_extraction_job(request: Request):
     form = await request.form()
     company_name = form.get("company_name", "").strip()
     raw_model = form.get("model", "claude-sonnet-5")
-
-    # Map friendly model names to actual API model IDs
-    MODEL_ALIASES = {
-        "claude-sonnet": "claude-sonnet-5",
-        "claude-opus": "claude-opus-5",
-        "claude-4.5-haiku": "claude-haiku-4-5-20251001",
-        "gpt-5.6": "gpt-5.6-sol",
-        "gpt-5.6-sol": "gpt-5.6-sol",
-        "gpt-5.6-luna": "gpt-5.6-luna",
-    }
     model = MODEL_ALIASES.get(raw_model, raw_model)
 
     # Entitlement check — applies to all users (demo and paid)
@@ -363,6 +360,120 @@ async def create_extraction_job(request: Request):
               output_mode=output_mode, short_form_pages=short_form_pages)
 
     return JSONResponse({"job_id": job_id, "status": "pending"})
+
+
+@router.post("/jobs/{job_id}/rerun")
+async def rerun_job(job_id: str, request: Request):
+    """Relaunch a completed job's already-uploaded dataroom without re-uploading files.
+
+    Body (all optional, JSON): company_name, model, memo_type, deal_context,
+    check_size, template_id, output_mode, short_form_pages, company_linkedin_url,
+    founder_linkedin_urls ({name: url}). Anything omitted falls back to the source
+    job's settings — except LinkedIn URLs, which aren't persisted on the job record
+    and so default to none if not resupplied.
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    source_job = await get_job(job_id)
+    if not source_job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(source_job.get("user_email"), user_email)
+
+    source_dataroom = Path(source_job["dataroom_path"]) if source_job.get("dataroom_path") else None
+    if not source_dataroom or not source_dataroom.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="The original uploaded files are no longer available for this job; please re-upload",
+        )
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    company_name = (body.get("company_name") or source_job["company_name"] or "").strip()
+    if not company_name:
+        raise HTTPException(status_code=400, detail="Company name is required")
+
+    raw_model = body.get("model") or source_job["model"]
+    model = MODEL_ALIASES.get(raw_model, raw_model)
+
+    if user_email:
+        _ok, _reason, _extra = await check_entitlement(user_email, f"model:{model}")
+        if not _ok:
+            if _reason == "model_not_allowed":
+                return JSONResponse({"error": "model_not_allowed", "allowed_models": _extra["allowed_models"]}, status_code=403)
+            raise HTTPException(status_code=403, detail=_reason)
+        _ok, _reason, _extra = await check_entitlement(user_email, "memo_run")
+        if not _ok:
+            raise HTTPException(status_code=403, detail=_reason)
+
+    memo_type = body.get("memo_type") or source_job.get("memo_type") or "diligence"
+    if memo_type not in ("diligence", "ic_decision"):
+        memo_type = "diligence"
+    deal_context = (body["deal_context"] if "deal_context" in body else source_job.get("deal_context")) or None
+    recommendation_check_size = (
+        body["check_size"] if "check_size" in body else source_job.get("recommendation_check_size")
+    ) or None
+    if memo_type == "ic_decision" and not recommendation_check_size:
+        raise HTTPException(status_code=400, detail="Recommendation/check size is required for IC decision memos")
+
+    memo_writer = None
+    if memo_type == "ic_decision" and user_email:
+        writer_user = await get_user(user_email)
+        memo_writer = (writer_user or {}).get("name")
+
+    output_mode = body.get("output_mode", "full")
+    if output_mode not in ("full", "short_only"):
+        output_mode = "full"
+    try:
+        short_form_pages = int(body.get("short_form_pages", 5))
+    except (TypeError, ValueError):
+        short_form_pages = 5
+    short_form_pages = max(5, min(10, short_form_pages))
+
+    # Not persisted on the job record — accept fresh values, default to none.
+    company_linkedin_url = (body.get("company_linkedin_url") or "").strip() or None
+    linkedin_urls = body.get("founder_linkedin_urls") or {}
+    if not isinstance(linkedin_urls, dict):
+        linkedin_urls = {}
+
+    template_id = body["template_id"] if "template_id" in body else source_job.get("template_id")
+    template_version = None
+    if template_id:
+        tmpl_row = await get_template(template_id)
+        if tmpl_row:
+            template_version = tmpl_row.get("updated_at")
+        else:
+            template_id = None  # ignore unknown template_id
+
+    # Copy the stored dataroom into a fresh job folder so this job's lifecycle
+    # (e.g. deletion) is independent of the source job and any other reruns of it.
+    new_job_id = uuid.uuid4().hex[:12]
+    new_dataroom_path = UPLOAD_BASE / new_job_id / "dataroom"
+    shutil.copytree(source_dataroom, new_dataroom_path)
+    output_dir = OUTPUT_DIR / new_job_id
+
+    filenames = json.loads(source_job.get("files_uploaded") or "[]")
+
+    await create_job(new_job_id, company_name, model, filenames, str(new_dataroom_path), str(output_dir),
+                     user_email=user_email, template_id=template_id, template_version=template_version,
+                     memo_type=memo_type, deal_context=deal_context,
+                     recommendation_check_size=recommendation_check_size)
+
+    if template_id:
+        asyncio.create_task(touch_template_last_used(template_id))
+
+    start_job(new_job_id, str(new_dataroom_path), company_name, model, str(output_dir),
+              founder_linkedin_urls=linkedin_urls, company_linkedin_url=company_linkedin_url,
+              template_id=template_id, template_version=template_version,
+              memo_mode=memo_type, deal_context=deal_context,
+              recommendation_check_size=recommendation_check_size, memo_writer=memo_writer,
+              output_mode=output_mode, short_form_pages=short_form_pages)
+
+    return JSONResponse({"job_id": new_job_id, "status": "pending", "source_job_id": job_id})
 
 
 @router.get("/jobs")
@@ -519,7 +630,7 @@ async def delete_job_endpoint(job_id: str, request: Request):
     # 2. Delete uploaded dataroom files
     if job.get("dataroom_path"):
         dataroom_path = Path(job["dataroom_path"])
-        # Delete the parent job folder (e.g. /tmp/vc_diligence/{job_id}/)
+        # Delete the parent job folder (e.g. {UPLOAD_BASE}/{job_id}/)
         job_upload_dir = dataroom_path.parent
         if job_upload_dir.exists():
             shutil.rmtree(job_upload_dir, ignore_errors=True)

@@ -177,7 +177,7 @@ def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, out
                 memo_mode=memo_mode, deal_context=deal_context,
                 target_pages=short_form_pages,
             )
-            format_short_form_docx(short_form, company_name, str(out / f"{name}_short_memo.docx"))
+            format_short_form_docx(short_form, company_name, str(out / f"{name}_short_memo.docx"), memo=memo)
         except Exception as e:
             print(f"  [WARN] Short form generation failed: {e}")
 

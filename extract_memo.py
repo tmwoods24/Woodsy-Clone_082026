@@ -2810,14 +2810,125 @@ def format_memo_docx(memo: InvestmentMemo, output_path: str) -> str:
 # COMPANION FILE FORMATTERS
 # =============================================================================
 
-def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_path: str) -> str:
+class _CitationFootnoter:
     """
-    Format the short form memo as a professional 5-page Word document.
+    Converts inline (category, Document Name, pg. X) citations into blue
+    superscript footnote references with a single combined numbered source
+    list, for documents (like the short-form brief) that render outside
+    format_memo_docx's per-section closures. Mirrors that function's citation
+    logic (see _add_text_with_citations there) but keeps its own instance
+    state so callers don't share reference numbering.
+    """
+
+    _CITATION_BLOCK_RE = re.compile(
+        r'\(((?:[^()]|\([^()]*\))*\.\w+(?:[^()]|\([^()]*\))*)\)'
+    )
+    _SINGLE_CITATION_RE = re.compile(
+        r'([^,;]+),\s*([^,;]+\.\w+)(?:,\s*pg\.\s*[\d][\d\-]*)?'
+    )
+
+    def __init__(self):
+        self._refs: dict[str, int] = {}  # "category, filename" -> ref number
+
+    def _get_ref_number(self, category: str, filename: str) -> int:
+        key = f"{category}, {filename}"
+        if key not in self._refs:
+            self._refs[key] = len(self._refs) + 1
+        return self._refs[key]
+
+    def add_text(self, paragraph, text: str):
+        """Add text to a paragraph, replacing inline citations with superscript numbers."""
+        from docx.shared import Pt, RGBColor
+        citation_blue = RGBColor(0x1A, 0x55, 0x9E)
+
+        last_end = 0
+        for block_match in self._CITATION_BLOCK_RE.finditer(text):
+            inner = block_match.group(1)
+            if not self._SINGLE_CITATION_RE.search(inner):
+                continue
+
+            parts = [p.strip() for p in inner.split(';')]
+            ref_nums = []
+            for part in parts:
+                m = self._SINGLE_CITATION_RE.match(part.strip())
+                if m:
+                    category = m.group(1).strip()
+                    doc_name = m.group(2).strip()
+                    ref_num = self._get_ref_number(category.title(), doc_name)
+                    if ref_num not in ref_nums:
+                        ref_nums.append(ref_num)
+
+            cite_end = block_match.end()
+            trailing_punct = ''
+            if cite_end < len(text) and text[cite_end] in '.,:;!?':
+                trailing_punct = text[cite_end]
+                cite_end += 1
+
+            before_text = text[last_end:block_match.start()]
+            if before_text:
+                paragraph.add_run(before_text.rstrip(' '))
+
+            if trailing_punct:
+                paragraph.add_run(trailing_punct)
+
+            for i, rn in enumerate(ref_nums):
+                if i > 0:
+                    run = paragraph.add_run('·')
+                    run.font.superscript = True
+                    run.font.size = Pt(8)
+                    run.font.color.rgb = citation_blue
+                run = paragraph.add_run(str(rn))
+                run.font.superscript = True
+                run.font.color.rgb = citation_blue
+                run.font.size = Pt(8)
+                run.underline = False
+
+            last_end = cite_end
+            if last_end < len(text) and text[last_end] == ' ':
+                last_end += 1
+
+        if last_end < len(text):
+            paragraph.add_run(text[last_end:])
+
+    def render_references(self, doc):
+        """Render a single combined numbered source list for the whole document."""
+        if not self._refs:
+            return
+        from docx.shared import Pt, RGBColor
+        citation_blue = RGBColor(0x1A, 0x55, 0x9E)
+        gray = RGBColor(0x66, 0x66, 0x66)
+
+        doc.add_paragraph()
+        p = doc.add_paragraph()
+        run = p.add_run('Sources')
+        run.bold = True
+        run.font.size = Pt(9)
+        run.font.color.rgb = gray
+        for ref_label, ref_num in sorted(self._refs.items(), key=lambda x: x[1]):
+            p = doc.add_paragraph()
+            p.paragraph_format.space_before = Pt(1)
+            p.paragraph_format.space_after = Pt(1)
+            run = p.add_run(str(ref_num))
+            run.font.superscript = True
+            run.font.size = Pt(8)
+            run.font.color.rgb = citation_blue
+            run = p.add_run(f' {ref_label}')
+            run.font.size = Pt(9)
+            run.font.color.rgb = gray
+
+
+def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_path: str,
+                            memo: Optional[InvestmentMemo] = None) -> str:
+    """
+    Format the short form memo as a professional Word document.
 
     Args:
         short_form: The ShortFormMemo from LLM condensation
         company_name: Company name for the title
         output_path: Path to save the .docx file
+        memo: The parent InvestmentMemo, if available -- used to render the
+            IC-mode "ask" (Recommendation/Check Size, Deal Context) at the top.
+            Optional so this stays backward-compatible for any other caller.
 
     Returns:
         Path to the saved file
@@ -2828,6 +2939,7 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
     from docx.oxml.ns import qn
 
     doc = Document()
+    footnoter = _CitationFootnoter()
 
     OLIVE_GREEN = RGBColor(0x4F, 0x6D, 0x28)
 
@@ -2878,23 +2990,42 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
 
     doc.add_paragraph()  # Spacer
 
+    # The ask, up front — a reader should see this before Company Snapshot,
+    # not only in the Investment Signal line at the very end.
+    if memo is not None and memo.memo_type == "ic_decision":
+        ask_para = doc.add_paragraph()
+        run = ask_para.add_run('Recommendation/Check Size: ')
+        run.bold = True
+        run.font.color.rgb = OLIVE_GREEN
+        ask_para.add_run(memo.recommendation_check_size or '_______________')
+
+        if memo.deal_context:
+            context_para = doc.add_paragraph()
+            context_run = context_para.add_run(f'Deal Context: {memo.deal_context}')
+            context_run.italic = True
+            context_run.font.size = Pt(10)
+            context_run.font.color.rgb = RGBColor(0x66, 0x66, 0x66)
+
+        doc.add_paragraph()  # Spacer
+
     def _add_paragraph_with_bold(text):
-        """Add a paragraph, converting **bold** markers to actual bold formatting."""
+        """Add a paragraph, converting **bold** markers to bold formatting and
+        inline (category, Document Name, pg. X) citations to footnote refs."""
         import re as _re
         p = doc.add_paragraph()
         bold_pattern = _re.compile(r'\*\*(.+?)\*\*')
         last_end = 0
         for m in bold_pattern.finditer(text):
-            # Add text before the bold marker
+            # Add text before the bold marker (citation-aware)
             if m.start() > last_end:
-                p.add_run(text[last_end:m.start()])
+                footnoter.add_text(p, text[last_end:m.start()])
             # Add the bold text
             run = p.add_run(m.group(1))
             run.bold = True
             last_end = m.end()
-        # Add remaining text
+        # Add remaining text (citation-aware)
         if last_end < len(text):
-            p.add_run(text[last_end:])
+            footnoter.add_text(p, text[last_end:])
         return p
 
     def _render_section_content(content):
@@ -2910,7 +3041,7 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
                 if not line:
                     continue
                 if line.startswith(('- ', '• ', '– ')):
-                    # Render as bullet with bold support
+                    # Render as bullet with bold + citation support
                     p = doc.add_paragraph(style='List Bullet')
                     import re as _re
                     bullet_text = line.lstrip('-•– ').strip()
@@ -2918,12 +3049,12 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
                     last_end = 0
                     for m in bold_pattern.finditer(bullet_text):
                         if m.start() > last_end:
-                            p.add_run(bullet_text[last_end:m.start()])
+                            footnoter.add_text(p, bullet_text[last_end:m.start()])
                         run = p.add_run(m.group(1))
                         run.bold = True
                         last_end = m.end()
                     if last_end < len(bullet_text):
-                        p.add_run(bullet_text[last_end:])
+                        footnoter.add_text(p, bullet_text[last_end:])
                 elif len(lines) > 1 and line.startswith(('1', '2', '3', '4', '5', '6', '7', '8', '9')):
                     # Numbered list item
                     _add_paragraph_with_bold(line)
@@ -2997,6 +3128,8 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
     run.font.color.rgb = OLIVE_GREEN
     run = signal_para.add_run(short_form.investment_signal)
     run.italic = True
+
+    footnoter.render_references(doc)
 
     doc.save(output_path)
     return output_path
