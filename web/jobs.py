@@ -95,7 +95,8 @@ def _load_template_config(template_id: str):
 def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, output_dir: str,
              founder_linkedin_urls: dict = None, company_linkedin_url: str = None,
              template_id: str = None, memo_mode: str = "diligence", deal_context: str = None,
-             recommendation_check_size: str = None, memo_writer: str = None):
+             recommendation_check_size: str = None, memo_writer: str = None,
+             output_mode: str = "full", short_form_pages: int = 5):
     """Run extraction in a background thread."""
     # Add project root to path so imports work
     project_root = str(Path(__file__).parent.parent)
@@ -135,54 +136,65 @@ def _run_job(job_id: str, dataroom_path: str, company_name: str, model: str, out
 
         update_job_sync(job_id, current_step="Saving output files", progress_pct=95)
 
-        # JSON
+        # JSON — always written: the chat-with-memo feature (web/chat.py
+        # load_memo_json) reads this off disk regardless of output_mode.
         json_path = out / f"{name}_memo.json"
         with open(json_path, "w", encoding="utf-8") as f:
             f.write(memo.model_dump_json(indent=2))
 
-        # Markdown
-        md_path = out / f"{name}_memo.md"
-        with open(md_path, "w", encoding="utf-8") as f:
-            f.write(format_memo_markdown(memo))
+        # Long-form Markdown/DOCX + discrepancy/enrichment companions are
+        # skipped in "short_only" mode. Note this does NOT reduce LLM cost or
+        # runtime -- the same full extract_full_memo() pipeline above already
+        # ran, since the short form is a condensation of the full analysis,
+        # not an independent (cheaper) extraction. This only controls which
+        # files get written.
+        if output_mode != "short_only":
+            # Markdown
+            md_path = out / f"{name}_memo.md"
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write(format_memo_markdown(memo))
 
-        # DOCX
-        docx_path = out / f"{name}_memo.docx"
-        format_memo_docx(memo, str(docx_path))
+            # DOCX
+            docx_path = out / f"{name}_memo.docx"
+            format_memo_docx(memo, str(docx_path))
 
         # === COMPANION FILES ===
         update_job_sync(job_id, current_step="Generating companion files", progress_pct=93)
 
-        # Short Form Memo (requires LLM call) — skipped for IC mode: its schema
-        # (ShortFormMemo.next_steps) is framed around open questions / recommended
-        # diligence steps, which conflicts with "diligence is closed."
-        if memo_mode != "ic_decision":
+        # Short Form Memo (requires LLM call) — IC mode uses IC_SHORT_FORM_PROMPT
+        # (Key Risks & Mitigants instead of founder questions/next diligence steps).
+        try:
+            from extract_memo import generate_short_form_memo, format_short_form_docx
+            if model.startswith("claude-"):
+                import anthropic
+                llm_client = anthropic.Anthropic()
+            else:
+                from openai import OpenAI
+                llm_client = OpenAI()
+
+            short_form = generate_short_form_memo(
+                llm_client, memo, model=model,
+                memo_mode=memo_mode, deal_context=deal_context,
+                target_pages=short_form_pages,
+            )
+            format_short_form_docx(short_form, company_name, str(out / f"{name}_short_memo.docx"))
+        except Exception as e:
+            print(f"  [WARN] Short form generation failed: {e}")
+
+        if output_mode != "short_only":
+            # Discrepancy Tracker (no LLM call)
             try:
-                from extract_memo import generate_short_form_memo, format_short_form_docx
-                if model.startswith("claude-"):
-                    import anthropic
-                    llm_client = anthropic.Anthropic()
-                else:
-                    from openai import OpenAI
-                    llm_client = OpenAI()
-
-                short_form = generate_short_form_memo(llm_client, memo, model=model)
-                format_short_form_docx(short_form, company_name, str(out / f"{name}_short_memo.docx"))
+                from extract_memo import format_discrepancy_tracker_docx
+                format_discrepancy_tracker_docx(memo, str(out / f"{name}_discrepancies.docx"))
             except Exception as e:
-                print(f"  [WARN] Short form generation failed: {e}")
+                print(f"  [WARN] Discrepancy tracker failed: {e}")
 
-        # Discrepancy Tracker (no LLM call)
-        try:
-            from extract_memo import format_discrepancy_tracker_docx
-            format_discrepancy_tracker_docx(memo, str(out / f"{name}_discrepancies.docx"))
-        except Exception as e:
-            print(f"  [WARN] Discrepancy tracker failed: {e}")
-
-        # Enrichment Report (no LLM call)
-        try:
-            from extract_memo import format_enrichment_report_docx
-            format_enrichment_report_docx(memo, str(out / f"{name}_enrichment.docx"))
-        except Exception as e:
-            print(f"  [WARN] Enrichment report failed: {e}")
+            # Enrichment Report (no LLM call)
+            try:
+                from extract_memo import format_enrichment_report_docx
+                format_enrichment_report_docx(memo, str(out / f"{name}_enrichment.docx"))
+            except Exception as e:
+                print(f"  [WARN] Enrichment report failed: {e}")
 
         update_job_sync(
             job_id,
@@ -208,7 +220,8 @@ def start_job(job_id: str, dataroom_path: str, company_name: str, model: str, ou
               founder_linkedin_urls: dict = None, company_linkedin_url: str = None,
               template_id: str = None, template_version: str = None,
               memo_mode: str = "diligence", deal_context: str = None,
-              recommendation_check_size: str = None, memo_writer: str = None):
+              recommendation_check_size: str = None, memo_writer: str = None,
+              output_mode: str = "full", short_form_pages: int = 5):
     thread = threading.Thread(
         target=_run_job,
         args=(job_id, dataroom_path, company_name, model, output_dir),
@@ -220,6 +233,8 @@ def start_job(job_id: str, dataroom_path: str, company_name: str, model: str, ou
             "deal_context": deal_context,
             "recommendation_check_size": recommendation_check_size,
             "memo_writer": memo_writer,
+            "output_mode": output_mode,
+            "short_form_pages": short_form_pages,
         },
         daemon=True,
     )

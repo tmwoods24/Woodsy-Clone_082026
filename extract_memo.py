@@ -1096,9 +1096,12 @@ def generate_short_form_memo(
     verbose: bool = True,
     max_retries: int = 3,
     token_counter: Optional[TokenUsage] = None,
+    memo_mode: str = "diligence",
+    deal_context: Optional[str] = None,
+    target_pages: int = 5,
 ) -> ShortFormMemo:
     """
-    Generate a condensed 5-page short form memo from the full investment memo.
+    Generate a condensed short form memo from the full investment memo.
 
     Runs AFTER synthesis so it has access to the complete, cross-referenced
     memo including enrichment data and cross-section issues.
@@ -1109,11 +1112,36 @@ def generate_short_form_memo(
         model: Model to use
         verbose: Print progress
         max_retries: Retry count for rate limits
+        memo_mode: "diligence" or "ic_decision" — selects the short-form prompt
+        deal_context: Free-text deal rationale (ic_decision mode only), used to
+            calibrate the investment_signal sentence's tone
+        target_pages: Approximate target length, 5-10 printed pages (default 5)
 
     Returns:
         ShortFormMemo with condensed, decision-oriented content
     """
-    from specialist_prompts import SHORT_FORM_PROMPT
+    target_pages = max(5, min(10, target_pages))
+
+    if memo_mode == "ic_decision":
+        from specialist_prompts import IC_SHORT_FORM_PROMPT
+        short_form_prompt = IC_SHORT_FORM_PROMPT.replace(
+            BASE_RULES, build_ic_base_rules(deal_context)
+        )
+        next_steps_instruction = (
+            '6. For next_steps: set heading to "Key Risks & Mitigants" and condense the 3-5 '
+            "most material risks with their mitigations (or an explicit statement that a risk "
+            "was accepted unmitigated). Do NOT include founder questions or diligence next "
+            "steps — diligence is closed for this memo type."
+        )
+    else:
+        from specialist_prompts import SHORT_FORM_PROMPT
+        short_form_prompt = SHORT_FORM_PROMPT
+        next_steps_instruction = "6. For next_steps: list the top 5-7 questions and recommended diligence steps."
+
+    short_form_prompt = short_form_prompt.replace(
+        "Total content should fit in approximately 5 printed pages (11pt font, 1-inch margins)",
+        f"Total content should fit in approximately {target_pages} printed pages (11pt font, 1-inch margins)",
+    )
 
     is_anthropic = hasattr(client, "messages") and not hasattr(client, "chat")
 
@@ -1146,7 +1174,7 @@ INSTRUCTIONS:
 3. For strengths: pick the 3-5 most investable findings from ANY section. Be specific.
 4. For concerns: pick the 3-5 most material risks. Prioritize discrepancies and contradictions.
 5. For market_position: condense market, competitive, and moat into one cohesive narrative.
-6. For next_steps: list the top 5-7 questions and recommended diligence steps.
+{next_steps_instruction}
 7. The investment_signal should be one honest sentence.
 
 Return ONLY valid JSON matching the ShortFormMemo schema."""
@@ -1163,7 +1191,7 @@ Return ONLY valid JSON matching the ShortFormMemo schema."""
                 response = client.messages.create(
                     model=model,
                     max_tokens=16000,
-                    system=SHORT_FORM_PROMPT,
+                    system=short_form_prompt,
                     messages=[{"role": "user", "content": prompt}],
                     **extra_kwargs,
                 )
@@ -1176,7 +1204,7 @@ Return ONLY valid JSON matching the ShortFormMemo schema."""
                     model=model,
                     max_tokens=16000,
                     messages=[
-                        {"role": "system", "content": SHORT_FORM_PROMPT},
+                        {"role": "system", "content": short_form_prompt},
                         {"role": "user", "content": prompt}
                     ],
                     response_format={"type": "json_object"},

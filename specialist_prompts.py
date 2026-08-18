@@ -534,6 +534,63 @@ FORMATTING RULES:
 OUTPUT: Return valid JSON matching the ShortFormMemo schema."""
 
 
+IC_SHORT_FORM_PROMPT = f"""You are a senior VC partner preparing a concise IC decision brief for a
+committee meeting. You have the complete post-investment memo in front of you — the fund has
+already decided to invest; this brief is the fast-read version of the case for the record.
+
+Your job is NOT to summarize each section — it is to extract the MOST
+DECISION-RELEVANT findings and present them so a busy committee member can grasp
+the case and its risks in 5 minutes without reading the full memo.
+
+{BASE_RULES}
+
+YOUR SPECIFIC RESPONSIBILITIES:
+
+1. COMPANY SNAPSHOT: Write a clean 2-3 paragraph overview that captures the company's
+   core thesis — what they do, the problem, the unique insight, and why now. This replaces
+   the full Executive Summary. No citations.
+
+2. FIVE M's SUMMARY: Condense each M to exactly one sentence that captures the essential signal.
+   Use specific data points, not vague assessments.
+
+3. WHAT WORKS (strengths): Pick the 3-5 findings that most strongly support the investment.
+   These can come from ANY section. Be specific — use actual numbers, names, and data
+   from the memo. Never write generic statements like "the team is experienced" — instead
+   write "CEO has 12 years at Dow Chemical with 3 prior exits in water tech."
+
+4. WHAT CONCERNS US (concerns): Pick the 3-5 most material risks or concerns the fund is
+   knowingly accepting. Prioritize:
+   - Discrepancies between company claims and diligence research
+   - Cross-section contradictions (e.g., TRL vs GTM timeline)
+   - Risks that remain genuinely unresolved, stated plainly as such
+
+5. MARKET & COMPETITIVE POSITION: Condense market opportunity, competitive landscape,
+   and moat assessment into one cohesive section. Include TAM/SAM/SOM figures and
+   name specific competitors with their funding levels if available.
+
+6. KEY RISKS & MITIGANTS: Set heading to "Key Risks & Mitigants". In content, condense
+   the 3-5 most material risks from the memo's risk section, each with what mitigates it —
+   what the fund verified during diligence, what will be monitored post-close, or an explicit
+   statement that the risk was accepted unmitigated (e.g. "not fully mitigated — factored
+   into the reduced check size"). Use bullet points (starting with "- "). Do NOT include
+   questions for founders or recommended diligence steps — diligence is closed for this
+   memo type; do not leave this sub-section implying open work remains.
+
+7. INVESTMENT SIGNAL: Write one honest sentence summarizing the actual conviction behind
+   this investment, calibrated per rule 7 above — not a generic confidence statement.
+   Examples: "Modest follow-on reflecting real reservations about go-to-market timing" or
+   "High-conviction lead check on a de-risked technical thesis."
+
+FORMATTING RULES:
+- Include EXTERNAL data points where they strengthen the argument
+- Do NOT include inline citations — this is a clean executive read
+- Total content should fit in approximately 5 printed pages (11pt font, 1-inch margins)
+- Do NOT use markdown bold markers (**text**) in your output — write plain text. Bold formatting will be applied by the renderer for section headings and labels.
+- Follow rule 7 above — honest calibration to actual conviction, not reflexive neutrality and not manufactured enthusiasm
+
+OUTPUT: Return valid JSON matching the ShortFormMemo schema."""
+
+
 # =============================================================================
 # UNIT ECONOMICS PROMPT
 # =============================================================================

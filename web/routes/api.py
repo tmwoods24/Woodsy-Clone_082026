@@ -275,6 +275,18 @@ async def create_extraction_job(request: Request):
         writer_user = await get_user(user_email)
         memo_writer = (writer_user or {}).get("name")
 
+    # Output mode — "full" (default) or "short_only" (skip the long-form
+    # docx/md + discrepancy/enrichment companions; short-form doc still runs
+    # the same full extraction pipeline, just changes which files get saved).
+    output_mode = form.get("output_mode", "full").strip() or "full"
+    if output_mode not in ("full", "short_only"):
+        output_mode = "full"
+    try:
+        short_form_pages = int(form.get("short_form_pages", 5))
+    except (TypeError, ValueError):
+        short_form_pages = 5
+    short_form_pages = max(5, min(10, short_form_pages))
+
     # Collect files and their categories (sent as parallel arrays from JS)
     files = form.getlist("files")
     categories = form.getlist("categories")
@@ -347,7 +359,8 @@ async def create_extraction_job(request: Request):
               founder_linkedin_urls=linkedin_urls, company_linkedin_url=company_linkedin_url,
               template_id=template_id, template_version=template_version,
               memo_mode=memo_type, deal_context=deal_context,
-              recommendation_check_size=recommendation_check_size, memo_writer=memo_writer)
+              recommendation_check_size=recommendation_check_size, memo_writer=memo_writer,
+              output_mode=output_mode, short_form_pages=short_form_pages)
 
     return JSONResponse({"job_id": job_id, "status": "pending"})
 
