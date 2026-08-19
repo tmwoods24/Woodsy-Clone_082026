@@ -278,6 +278,8 @@ async def init_db():
             ("memo_type TEXT DEFAULT 'diligence'", "jobs"),
             ("deal_context TEXT", "jobs"),
             ("recommendation_check_size TEXT", "jobs"),
+            ("output_mode TEXT DEFAULT 'full'", "jobs"),
+            ("short_form_pages INTEGER DEFAULT 5", "jobs"),
         ]:
             try:
                 await db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
@@ -428,12 +430,13 @@ async def use_invite_code(code: str, email: str) -> str | None:
 async def create_job(job_id, company_name, model, files_uploaded, dataroom_path, output_dir, user_email=None,
                      template_id: str = None, template_version: str = None,
                      memo_type: str = "diligence", deal_context: str = None,
-                     recommendation_check_size: str = None):
+                     recommendation_check_size: str = None,
+                     output_mode: str = "full", short_form_pages: int = 5):
     async with aiosqlite.connect(str(DB_PATH)) as db:
         await db.execute(
-            """INSERT INTO jobs (id, company_name, model, status, files_uploaded, dataroom_path, output_dir, file_count, user_email, template_id, template_version, memo_type, deal_context, recommendation_check_size)
-               VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (job_id, company_name, model, json.dumps(files_uploaded), dataroom_path, output_dir, len(files_uploaded), user_email, template_id, template_version, memo_type, deal_context, recommendation_check_size)
+            """INSERT INTO jobs (id, company_name, model, status, files_uploaded, dataroom_path, output_dir, file_count, user_email, template_id, template_version, memo_type, deal_context, recommendation_check_size, output_mode, short_form_pages)
+               VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (job_id, company_name, model, json.dumps(files_uploaded), dataroom_path, output_dir, len(files_uploaded), user_email, template_id, template_version, memo_type, deal_context, recommendation_check_size, output_mode, short_form_pages)
         )
         await db.commit()
 

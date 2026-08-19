@@ -1127,15 +1127,34 @@ def generate_short_form_memo(
         short_form_prompt = IC_SHORT_FORM_PROMPT.replace(
             BASE_RULES, build_ic_base_rules(deal_context)
         )
+        snapshot_instruction = "1. Write the company_snapshot as ~100 words describing the business only — no citations."
+        strengths_instruction = (
+            '3. For strengths: pick the 3-5 most investable findings from ANY section. Write as '
+            'bullets ("- ") each led by a bolded 2-4 word tag, one specific sentence each — '
+            'e.g. "- **Founder-market fit:** CEO has 12 years at Dow Chemical with 3 prior exits."'
+        )
+        concerns_instruction = (
+            "4. Leave concerns unset (null) — diligence is closed, and accepted risks belong in "
+            "Key Risks & Mitigants (item 6) instead of a separate concerns list."
+        )
+        market_instruction = (
+            "5. For market_position: same tagged-bullet format as strengths above — bolded "
+            "2-4 word tag per bullet, one sentence each. Not a narrative paragraph."
+        )
         next_steps_instruction = (
             '6. For next_steps: set heading to "Key Risks & Mitigants" and condense the 3-5 '
             "most material risks with their mitigations (or an explicit statement that a risk "
-            "was accepted unmitigated). Do NOT include founder questions or diligence next "
-            "steps — diligence is closed for this memo type."
+            "was accepted unmitigated), written as tagged bullets same style as strengths. "
+            "Do NOT include founder questions or diligence next steps — diligence is closed "
+            "for this memo type."
         )
     else:
         from specialist_prompts import SHORT_FORM_PROMPT
         short_form_prompt = SHORT_FORM_PROMPT
+        snapshot_instruction = "1. Write the company_snapshot as a clean 2-3 paragraph overview — no citations."
+        strengths_instruction = "3. For strengths: pick the 3-5 most investable findings from ANY section. Be specific."
+        concerns_instruction = "4. For concerns: pick the 3-5 most material risks. Prioritize discrepancies and contradictions."
+        market_instruction = "5. For market_position: condense market, competitive, and moat into one cohesive narrative."
         next_steps_instruction = "6. For next_steps: list the top 5-7 questions and recommended diligence steps."
 
     short_form_prompt = short_form_prompt.replace(
@@ -1169,11 +1188,11 @@ OUTPUT SCHEMA:
 {schema_json}
 
 INSTRUCTIONS:
-1. Write the company_snapshot as a clean 2-3 paragraph overview — no citations.
+{snapshot_instruction}
 2. Condense each of the 5 M's to exactly one sentence with specific data.
-3. For strengths: pick the 3-5 most investable findings from ANY section. Be specific.
-4. For concerns: pick the 3-5 most material risks. Prioritize discrepancies and contradictions.
-5. For market_position: condense market, competitive, and moat into one cohesive narrative.
+{strengths_instruction}
+{concerns_instruction}
+{market_instruction}
 {next_steps_instruction}
 7. The investment_signal should be one honest sentence.
 
@@ -2927,7 +2946,8 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
         company_name: Company name for the title
         output_path: Path to save the .docx file
         memo: The parent InvestmentMemo, if available -- used to render the
-            IC-mode "ask" (Recommendation/Check Size, Deal Context) at the top.
+            IC-mode "Deal Team Assessment" header (deal parameter table,
+            Recommendation/Check Size, Rationale, Deal Context) at the top.
             Optional so this stays backward-compatible for any other caller.
 
     Returns:
@@ -2936,10 +2956,13 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
     from docx import Document
     from docx.shared import Inches, Pt, RGBColor
     from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
 
     doc = Document()
     footnoter = _CitationFootnoter()
+    is_ic_memo = memo is not None and memo.memo_type == "ic_decision"
 
     OLIVE_GREEN = RGBColor(0x4F, 0x6D, 0x28)
 
@@ -2990,14 +3013,43 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
 
     doc.add_paragraph()  # Spacer
 
-    # The ask, up front — a reader should see this before Company Snapshot,
-    # not only in the Investment Signal line at the very end.
-    if memo is not None and memo.memo_type == "ic_decision":
-        ask_para = doc.add_paragraph()
-        run = ask_para.add_run('Recommendation/Check Size: ')
-        run.bold = True
-        run.font.color.rgb = OLIVE_GREEN
-        ask_para.add_run(memo.recommendation_check_size or '_______________')
+    # Deal header — mirrors the full memo's title page (same table/labels), so a
+    # reader flipping between the two documents sees the same deal identified the
+    # same way. Order here: heading, table, then the ask (recommendation/rationale),
+    # then deal context — all before Company Snapshot.
+    if is_ic_memo:
+        dta_heading = doc.add_heading('Deal Team Assessment', level=1)
+        for run in dta_heading.runs:
+            run.font.name = 'Avenir Next LT Pro Demi'
+
+        context_table = doc.add_table(rows=3, cols=4)
+        context_table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        context_table.style = 'Table Grid'
+        rows_data = [
+            ("Memo Writer", memo.memo_writer or "Not specified", "Date", str(memo.date_prepared)),
+            ("Company Name", memo.company_name, "Stage", memo.stage),
+            ("Thesis Theme(s)", memo.thesis_theme or "Not specified", "Amount Raising", memo.amount_raising or "Not specified"),
+        ]
+        for row, (l1, v1, l2, v2) in zip(context_table.rows, rows_data):
+            for cell, text, bold in ((row.cells[0], l1, True), (row.cells[1], v1, False),
+                                      (row.cells[2], l2, True), (row.cells[3], v2, False)):
+                cell.text = ""
+                run = cell.paragraphs[0].add_run(text)
+                run.bold = bold
+                if bold:
+                    shading = OxmlElement('w:shd')
+                    shading.set(qn('w:fill'), 'F2F2F2')
+                    cell._tc.get_or_add_tcPr().append(shading)
+
+        doc.add_paragraph()  # Spacer
+
+        rec_para = doc.add_paragraph()
+        rec_para.add_run('Recommendation/Check Size: ').bold = True
+        rec_para.add_run(memo.recommendation_check_size or '_______________')
+
+        rat_para = doc.add_paragraph()
+        rat_para.add_run('Rationale: ').bold = True
+        rat_para.add_run('_______________')
 
         if memo.deal_context:
             context_para = doc.add_paragraph()
@@ -3105,18 +3157,25 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
     doc.add_heading(short_form.strengths.heading, level=1)
     _render_section_content(short_form.strengths.content)
 
-    # Concerns
-    doc.add_heading(short_form.concerns.heading, level=1)
-    _render_section_content(short_form.concerns.content)
+    # Concerns — diligence mode only. IC decision memos skip this section entirely:
+    # a separate "what concerns us" list is redundant once the fund has already
+    # decided to invest — those risks belong in Key Risks & Mitigants below instead.
+    if not is_ic_memo and short_form.concerns is not None:
+        doc.add_heading(short_form.concerns.heading, level=1)
+        _render_section_content(short_form.concerns.content)
 
     # Market Position
     doc.add_heading(short_form.market_position.heading, level=1)
     _render_section_content(short_form.market_position.content)
 
-    # Page break — Next Steps start on page 5
-    doc.add_page_break()
+    # Page break before the final section — diligence mode only. IC mode's final
+    # section (Key Risks & Mitigants) flows directly from Market Position with no
+    # break, since there's no "Concerns" section above it pushing the page count up.
+    if not is_ic_memo:
+        doc.add_page_break()
 
-    # Next Steps
+    # Next Steps (diligence mode) / Key Risks & Mitigants (IC mode — see next_steps
+    # field docstring in schemas.py)
     doc.add_heading(short_form.next_steps.heading, level=1)
     _render_section_content(short_form.next_steps.content)
 

@@ -284,14 +284,40 @@ async def create_extraction_job(request: Request):
         short_form_pages = 5
     short_form_pages = max(5, min(10, short_form_pages))
 
-    # Collect files and their categories (sent as parallel arrays from JS)
+    # Collect newly uploaded files and their categories (sent as parallel arrays from JS)
     files = form.getlist("files")
     categories = form.getlist("categories")
 
-    if not files:
-        raise HTTPException(status_code=400, detail="At least one file is required")
+    # Files carried over from a previous job without re-uploading — the
+    # "edit and rerun" flow: frontend calls GET /jobs/{id}/prefill, shows the
+    # original files as removable chips, and resubmits the ones the user kept
+    # here (plus any freshly-added files above) instead of re-uploading everything.
+    source_job_id = form.get("source_job_id", "").strip() or None
+    existing_files_raw = form.get("existing_files", "").strip()
+    existing_files = []
+    if existing_files_raw:
+        try:
+            existing_files = json.loads(existing_files_raw)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="existing_files must be valid JSON")
+        if not isinstance(existing_files, list):
+            raise HTTPException(status_code=400, detail="existing_files must be a JSON array")
 
-    # Validate file extensions
+    if not files and not existing_files:
+        raise HTTPException(status_code=400, detail="At least one file is required")
+    if existing_files and not source_job_id:
+        raise HTTPException(status_code=400, detail="source_job_id is required when reusing existing_files")
+
+    source_dataroom_root = None
+    if source_job_id:
+        source_job = await get_job(source_job_id)
+        if not source_job:
+            raise HTTPException(status_code=404, detail="source_job_id not found")
+        await check_resource_ownership(source_job.get("user_email"), user_email)
+        if source_job.get("dataroom_path"):
+            source_dataroom_root = Path(source_job["dataroom_path"]).resolve()
+
+    # Validate newly uploaded file extensions
     filenames = []
     for f in files:
         ext = Path(f.filename).suffix.lower()
@@ -307,11 +333,32 @@ async def create_extraction_job(request: Request):
     dataroom_path = UPLOAD_BASE / job_id / "dataroom"
     output_dir = OUTPUT_DIR / job_id
 
-    # Enforce total upload size limit
+    # Enforce total upload size limit (newly uploaded bytes only — carried-over
+    # files already counted against this limit when first uploaded)
     max_bytes = MAX_UPLOAD_SIZE_MB * 1024 * 1024
     total_size = 0
 
-    # Save files into category subfolders so ingest_dataroom() auto-detects source priority
+    # Copy over any carried-over files from the source job's dataroom first
+    if existing_files and source_dataroom_root and source_dataroom_root.exists():
+        for entry in existing_files:
+            if not isinstance(entry, dict):
+                continue
+            cat = entry.get("category")
+            fname = entry.get("filename")
+            if cat not in VALID_CATEGORIES or not fname:
+                continue
+            src = (source_dataroom_root / cat / fname).resolve()
+            # Guard against path traversal via a crafted filename/category
+            if source_dataroom_root not in src.parents:
+                continue
+            if not src.is_file():
+                continue
+            dest_dir = dataroom_path / cat
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest_dir / fname)
+            filenames.append(fname)
+
+    # Save newly uploaded files into category subfolders so ingest_dataroom() auto-detects source priority
     for i, f in enumerate(files):
         cat = categories[i] if i < len(categories) else "company_materials"
         if cat not in VALID_CATEGORIES:
@@ -332,6 +379,10 @@ async def create_extraction_job(request: Request):
                     )
                 out.write(chunk)
 
+    if not filenames:
+        shutil.rmtree(dataroom_path, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="No valid files to include")
+
     # Resolve template_id and template_version (Option D: store updated_at as version)
     template_id = form.get("template_id", "").strip() or None
     template_version = None
@@ -345,7 +396,8 @@ async def create_extraction_job(request: Request):
     await create_job(job_id, company_name, model, filenames, str(dataroom_path), str(output_dir),
                      user_email=user_email, template_id=template_id, template_version=template_version,
                      memo_type=memo_type, deal_context=deal_context,
-                     recommendation_check_size=recommendation_check_size)
+                     recommendation_check_size=recommendation_check_size,
+                     output_mode=output_mode, short_form_pages=short_form_pages)
 
     # Fire-and-forget: record that this template was used
     if template_id:
@@ -360,6 +412,50 @@ async def create_extraction_job(request: Request):
               output_mode=output_mode, short_form_pages=short_form_pages)
 
     return JSONResponse({"job_id": job_id, "status": "pending"})
+
+
+@router.get("/jobs/{job_id}/prefill")
+async def job_prefill(job_id: str, request: Request):
+    """Return a past job's settings + file list for the "edit and rerun" flow —
+    the frontend uses this to repopulate the New Memo form (all text fields and
+    the original files as removable chips) instead of starting from scratch.
+    Resubmit via POST /jobs with source_job_id=<this job_id> and existing_files
+    set to whichever of the returned `files` entries the user kept.
+    """
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    job = await get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    user_email = get_current_user_email(request)
+    await check_resource_ownership(job.get("user_email"), user_email)
+
+    files = []
+    files_available = False
+    dataroom_path = Path(job["dataroom_path"]) if job.get("dataroom_path") else None
+    if dataroom_path and dataroom_path.exists():
+        files_available = True
+        for cat_dir in dataroom_path.iterdir():
+            if not cat_dir.is_dir() or cat_dir.name not in VALID_CATEGORIES:
+                continue
+            for f in cat_dir.iterdir():
+                if f.is_file():
+                    files.append({"filename": f.name, "category": cat_dir.name})
+
+    return JSONResponse({
+        "job_id": job_id,
+        "company_name": job.get("company_name"),
+        "model": job.get("model"),
+        "memo_type": job.get("memo_type") or "diligence",
+        "deal_context": job.get("deal_context"),
+        "check_size": job.get("recommendation_check_size"),
+        "template_id": job.get("template_id"),
+        "output_mode": job.get("output_mode") or "full",
+        "short_form_pages": job.get("short_form_pages") or 5,
+        "files": files,
+        "files_available": files_available,
+    })
 
 
 @router.post("/jobs/{job_id}/rerun")
@@ -461,7 +557,8 @@ async def rerun_job(job_id: str, request: Request):
     await create_job(new_job_id, company_name, model, filenames, str(new_dataroom_path), str(output_dir),
                      user_email=user_email, template_id=template_id, template_version=template_version,
                      memo_type=memo_type, deal_context=deal_context,
-                     recommendation_check_size=recommendation_check_size)
+                     recommendation_check_size=recommendation_check_size,
+                     output_mode=output_mode, short_form_pages=short_form_pages)
 
     if template_id:
         asyncio.create_task(touch_template_last_used(template_id))

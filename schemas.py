@@ -869,8 +869,9 @@ class ShortFormMemo(BaseModel):
 
     # Section 1: Company snapshot (replaces exec summary)
     company_snapshot: str = Field(
-        description="2-3 paragraph snapshot: what the company does, the problem, "
-                    "the unique insight, and why now. No citations."
+        description="What the company does. Diligence mode: 2-3 paragraphs covering "
+                    "the problem, the unique insight, and why now. IC decision mode: "
+                    "~100 words describing the business only. No citations."
     )
     five_ms_summary: FiveMsSummary = Field(description="The 5 M's at a Glance, 1 sentence each")
 
@@ -880,10 +881,14 @@ class ShortFormMemo(BaseModel):
                     "drawn from any section. Focus on what makes this investable."
     )
 
-    # Section 3: What concerns us
-    concerns: ShortFormSection = Field(
-        description="The 3-5 most material concerns: risks, discrepancies, "
-                    "unproven assumptions. Include cross-section issues if material."
+    # Section 3: What concerns us — diligence mode only. IC decision memos leave
+    # this unset: a separate concerns list is redundant once Key Risks & Mitigants
+    # (rendered from `next_steps` below) already covers accepted risks.
+    concerns: Optional[ShortFormSection] = Field(
+        default=None,
+        description="Diligence mode only: the 3-5 most material concerns — risks, "
+                    "discrepancies, unproven assumptions. Include cross-section issues "
+                    "if material. Leave unset for IC decision memos."
     )
 
     # Section 4: Market & competitive position
@@ -892,10 +897,14 @@ class ShortFormMemo(BaseModel):
                     "Include TAM/SAM/SOM figures and key competitors."
     )
 
-    # Section 5: Open questions & recommended next steps
+    # Section 5: diligence mode — open questions & recommended next steps.
+    # IC decision mode repurposes this field for "Key Risks & Mitigants" instead
+    # (set heading accordingly; diligence is closed, so no founder questions).
     next_steps: ShortFormSection = Field(
-        description="Top 5-7 questions for founders, recommended diligence steps, "
-                    "and any gating items before investment decision."
+        description="Diligence mode: top 5-7 questions for founders, recommended "
+                    "diligence steps, and any gating items before investment decision. "
+                    "IC decision mode: heading set to 'Key Risks & Mitigants', content "
+                    "condenses the 3-5 most material risks with their mitigations."
     )
 
     # Overall investment signal

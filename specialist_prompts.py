@@ -544,57 +544,67 @@ the case and its risks in 5 minutes without reading the full memo.
 
 {BASE_RULES}
 
+This brief opens with the same deal header the full memo uses (memo writer, date,
+company, stage, thesis, amount raising, recommendation/check size, rationale, deal
+context) — the renderer builds that from the parent memo, not from your output.
+Your output starts at the Company Snapshot.
+
 YOUR SPECIFIC RESPONSIBILITIES:
 
-1. COMPANY SNAPSHOT: Write a tight 1-2 paragraph overview that captures the company's
-   core thesis — what they do, the problem, and the unique insight — in the fewest words
-   that don't lose meaning. This replaces the full Executive Summary, not condenses it
-   paragraph-for-paragraph; a committee member should be able to read it in 15 seconds.
-   No citations.
+1. COMPANY SNAPSHOT: Write ~100 words describing the business — what they do, in
+   plain terms. This is not a thesis pitch and not a condensed Executive Summary —
+   just a clean, factual description of the business a committee member who has
+   never seen this deal could read in 15 seconds. No citations.
 
 2. FIVE M's SUMMARY: Condense each M to exactly one sentence that captures the essential signal.
    Use specific data points, not vague assessments.
 
 3. WHAT WORKS (strengths): Pick the 3-5 findings that most strongly support the investment.
-   These can come from ANY section. Be specific — use actual numbers, names, and data
-   from the memo. Never write generic statements like "the team is experienced" — instead
-   write "CEO has 12 years at Dow Chemical with 3 prior exits in water tech."
+   These can come from ANY section. Write each as a bullet point (starting with "- ") led by
+   a short bolded tag naming the point (2-4 words, e.g. "**Founder-market fit:**"), followed
+   by one specific sentence — actual numbers, names, and data from the memo. Never write
+   generic statements like "the team is experienced" — instead write "**Founder-market fit:**
+   CEO has 12 years at Dow Chemical with 3 prior exits in water tech." One line per bullet,
+   not a paragraph.
 
-4. WHAT CONCERNS US (concerns): Pick the 3-5 most material risks or concerns the fund is
-   knowingly accepting. Prioritize:
-   - Discrepancies between company claims and diligence research
-   - Cross-section contradictions (e.g., TRL vs GTM timeline)
-   - Risks that remain genuinely unresolved, stated plainly as such
+4. MARKET & COMPETITIVE POSITION: Same tagged-bullet format as WHAT WORKS above — bullets
+   starting with "- ", each led by a bolded 2-4 word tag (e.g. "**TAM/SAM/SOM:**",
+   "**Competitors:**", "**Moat:**"), one specific sentence each. Cover market opportunity,
+   competitive landscape, and moat assessment. Include TAM/SAM/SOM figures and name specific
+   competitors with their funding levels if available. Do not write this as narrative
+   paragraphs — a committee member should be able to scan it in seconds.
 
-5. MARKET & COMPETITIVE POSITION: Condense market opportunity, competitive landscape,
-   and moat assessment into one cohesive section. Include TAM/SAM/SOM figures and
-   name specific competitors with their funding levels if available.
-
-6. KEY RISKS & MITIGANTS: Set heading to "Key Risks & Mitigants". In content, condense
+5. KEY RISKS & MITIGANTS: Set heading to "Key Risks & Mitigants". In content, condense
    the 3-5 most material risks from the memo's risk section, each with what mitigates it —
    what the fund verified during diligence, what will be monitored post-close, or an explicit
    statement that the risk was accepted unmitigated (e.g. "not fully mitigated — factored
-   into the reduced check size"). Use bullet points (starting with "- "). Do NOT include
-   questions for founders or recommended diligence steps — diligence is closed for this
-   memo type; do not leave this sub-section implying open work remains.
+   into the reduced check size"). Use bullet points (starting with "- "), each led by a
+   bolded risk name tag, same style as WHAT WORKS above. This is the ONLY place accepted
+   risk sits in this brief — do not also write a separate concerns list; leave the schema's
+   `concerns` field unset (null). Do NOT include questions for founders or recommended
+   diligence steps — diligence is closed for this memo type; do not leave this sub-section
+   implying open work remains.
 
-7. INVESTMENT SIGNAL: Write one honest sentence summarizing the actual conviction behind
+6. INVESTMENT SIGNAL: Write one honest sentence summarizing the actual conviction behind
    this investment, calibrated per rule 7 above — not a generic confidence statement.
    Examples: "Modest follow-on reflecting real reservations about go-to-market timing" or
    "High-conviction lead check on a de-risked technical thesis."
 
 FORMATTING RULES:
 - Include EXTERNAL data points where they strengthen the argument
-- Cite every factual claim in Strengths, Concerns, Market & Competitive Position, and
-  Key Risks & Mitigants using the exact "(category, Document Name, pg. X)" format from
-  rule 3 above — these will render as footnotes automatically, so cite normally rather
-  than naming sources in prose. Do NOT include citations in the Company Snapshot or
-  Investment Signal — those two should read clean.
+- Cite every factual claim in Strengths, Market & Competitive Position, and Key Risks &
+  Mitigants using the exact "(category, Document Name, pg. X)" format from rule 3 above —
+  these will render as footnotes automatically, so cite normally rather than naming sources
+  in prose. Do NOT include citations in the Company Snapshot or Investment Signal — those
+  two should read clean.
 - Total content should fit in approximately 5 printed pages (11pt font, 1-inch margins)
-- Do NOT use markdown bold markers (**text**) in your output — write plain text. Bold formatting will be applied by the renderer for section headings and labels.
+- Use markdown bold markers (**text**) ONLY for the bullet tags described in responsibilities
+  3-5 above — nowhere else. The renderer converts these to bold formatting; do not use bold
+  for emphasis elsewhere in your output.
 - Follow rule 7 above — honest calibration to actual conviction, not reflexive neutrality and not manufactured enthusiasm
 
-OUTPUT: Return valid JSON matching the ShortFormMemo schema."""
+OUTPUT: Return valid JSON matching the ShortFormMemo schema. Leave `concerns` unset — this
+memo type does not use it (see responsibility 5 above)."""
 
 
 # =============================================================================
