@@ -2919,6 +2919,7 @@ class _CitationFootnoter:
 
         doc.add_paragraph()
         p = doc.add_paragraph()
+        p.paragraph_format.space_after = Pt(0)
         run = p.add_run('Sources')
         run.bold = True
         run.font.size = Pt(9)
@@ -2986,7 +2987,7 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
     except KeyError:
         pass
 
-    # Heading styles: all 11pt except Title (kept larger for "Investment Brief")
+    # Heading styles: all 14pt except Title (kept larger for "Investment Brief")
     for i in range(4):
         hs = doc.styles[f'Heading {i}'] if i > 0 else doc.styles['Title']
         hs.font.name = 'Avenir Next LT Pro Demi'
@@ -2994,24 +2995,14 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
         hs.element.rPr.rFonts.set(qn('w:ascii'), 'Avenir Next LT Pro Demi')
         hs.element.rPr.rFonts.set(qn('w:hAnsi'), 'Avenir Next LT Pro Demi')
         if i > 0:
-            hs.font.size = Pt(11)
+            hs.font.size = Pt(14)
 
-    # Title (only element that stays larger than 11pt)
+    # Title (only element that stays larger than 14pt)
     title = doc.add_heading(f'Investment Brief: {company_name}', level=0)
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
     for run in title.runs:
         run.font.name = 'Avenir Next LT Pro Demi'
         run.font.color.rgb = OLIVE_GREEN
-
-    # Subtitle
-    subtitle = doc.add_paragraph()
-    subtitle.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = subtitle.add_run('Short Form \u2014 Brief Summary')
-    run.italic = True
-    run.font.size = Pt(11)
-    subtitle.add_run(f'\nPrepared: {short_form.date_prepared}')
-
-    doc.add_paragraph()  # Spacer
 
     # Deal header — mirrors the full memo's title page (same table/labels), so a
     # reader flipping between the two documents sees the same deal identified the
@@ -3021,6 +3012,8 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
         dta_heading = doc.add_heading('Deal Team Assessment', level=1)
         for run in dta_heading.runs:
             run.font.name = 'Avenir Next LT Pro Demi'
+        dta_heading.paragraph_format.space_before = Pt(24)
+        dta_heading.paragraph_format.space_after = Pt(12)
 
         context_table = doc.add_table(rows=3, cols=4)
         context_table.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -3049,14 +3042,13 @@ def format_short_form_docx(short_form: ShortFormMemo, company_name: str, output_
 
         rat_para = doc.add_paragraph()
         rat_para.add_run('Rationale: ').bold = True
-        rat_para.add_run('_______________')
-
         if memo.deal_context:
-            context_para = doc.add_paragraph()
-            context_run = context_para.add_run(f'Deal Context: {memo.deal_context}')
-            context_run.italic = True
-            context_run.font.size = Pt(10)
-            context_run.font.color.rgb = RGBColor(0x66, 0x66, 0x66)
+            rationale_run = rat_para.add_run(memo.deal_context)
+            rationale_run.italic = True
+            rationale_run.font.size = Pt(10)
+            rationale_run.font.color.rgb = RGBColor(0x66, 0x66, 0x66)
+        else:
+            rat_para.add_run('_______________')
 
         doc.add_paragraph()  # Spacer
 
